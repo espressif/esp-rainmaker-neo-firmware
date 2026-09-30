@@ -472,7 +472,7 @@ esp_rmaker_error_t bridge_internal_dispatch_from_cloud_event(const char *event_n
     json_obj_get_string(p_jctx, "status", status, sizeof(status));
     bool ok = (strcmp(status, "success") == 0);
 
-    char error_buf[64] = {0};
+    char error_buf[RMAKER_BRIDGE_ERROR_BUF_SIZE] = {0};
     if (!ok) {
         json_obj_get_string(p_jctx, "error", error_buf, sizeof(error_buf));
     }

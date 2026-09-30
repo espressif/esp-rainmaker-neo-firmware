@@ -433,6 +433,7 @@ int test_rmaker_neo_all_tests_unity(void)
     RUN_TEST(test_bridge_parse_child_from_from_cloud_topic);
     RUN_TEST(test_bridge_parse_child_and_shadow_from_params_topic);
     RUN_TEST(test_bridge_public_api_arg_validation);
+    RUN_TEST(test_bridge_removed_event_carries_strings);
     RUN_TEST(test_bridge_child_nvs_load_absent_returns_not_found);
     RUN_TEST(test_bridge_child_nvs_store_load_roundtrip);
     RUN_TEST(test_bridge_child_nvs_set_sched_ver_preserves_other_fields);

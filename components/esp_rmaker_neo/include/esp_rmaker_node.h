@@ -27,6 +27,23 @@
 /* Handle includes. */
 #include "esp_rmaker_handle.h"
 
+/* Public constants ***************************************************/
+
+/**
+ * @brief Maximum length of an AWS IoT Thing name (excluding NUL).
+ *
+ * Equals the AWS IoT Core limit on Thing names. Bridged child
+ * Thing names follow the form ``<parent>--<suffix>`` and remain within
+ * this cap because the parent and suffix are each constrained well below
+ * half this length by the Lambda.
+ */
+#define ESP_RMAKER_THING_NAME_LEN_MAX        128
+
+/**
+ * @brief Buffer size for a NUL-terminated AWS IoT Thing name.
+ */
+#define ESP_RMAKER_THING_NAME_BUFFER_SIZE    (ESP_RMAKER_THING_NAME_LEN_MAX + 1)
+
 /* Public types *******************************************************/
 
 /**

@@ -49,6 +49,39 @@
 #include "esp_rmaker_error_types.h"
 #include "esp_rmaker_node.h"
 
+/* Child suffix ******************************************************************/
+
+/**
+ * @brief Maximum length of the caller-supplied ``child_suffix``
+ *        (excluding NUL). The suffix format is documented on
+ *        ::esp_rmaker_bridge_add_child.
+ */
+#define ESP_RMAKER_BRIDGE_CHILD_SUFFIX_LEN_MAX   32
+
+/**
+ * @brief Buffer size for a NUL-terminated child suffix.
+ */
+#define ESP_RMAKER_BRIDGE_CHILD_SUFFIX_BUF_SIZE  (ESP_RMAKER_BRIDGE_CHILD_SUFFIX_LEN_MAX + 1)
+
+/* Bridge-local identifier *******************************************************/
+
+/**
+ * @brief Maximum length of the bridge-vendor ``bridge_local_id``
+ *        (excluding NUL). Sized generously for vendor schemes such as
+ *        Zigbee EUI-64 (16 hex chars) plus a vendor prefix.
+ */
+#define ESP_RMAKER_BRIDGE_LOCAL_ID_LEN_MAX       64
+
+/**
+ * @brief Buffer size for a NUL-terminated ``bridge_local_id``.
+ */
+#define ESP_RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE      (ESP_RMAKER_BRIDGE_LOCAL_ID_LEN_MAX + 1)
+
+/**
+ * @brief Buffer size for a bridge-child failure error string; longer strings are cut.
+ */
+#define ESP_RMAKER_BRIDGE_ERROR_BUF_SIZE         64
+
 /* Public types ***************************************************/
 
 #ifdef __cplusplus
@@ -68,26 +101,26 @@ typedef struct esp_rmaker_bridge_child *esp_rmaker_bridge_child_handle_t;
  * @brief Event data for ::RMAKER_EVENT_BRIDGE_CHILD_ADDED.
  */
 typedef struct {
-    esp_rmaker_bridge_child_handle_t child;   /**< Newly-created child handle. */
-    const char *child_thing_name;             /**< Cloud-assigned thing name. */
-    const char *bridge_local_id;              /**< Identifier supplied by the bridge. */
+    esp_rmaker_bridge_child_handle_t child;                     /**< Newly-created child handle. */
+    char child_thing_name[ESP_RMAKER_THING_NAME_BUFFER_SIZE]; /**< Cloud-assigned thing name. */
+    char bridge_local_id[ESP_RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE];    /**< Identifier supplied by the bridge. */
 } esp_rmaker_event_bridge_child_added_t;
 
 /**
  * @brief Event data for ::RMAKER_EVENT_BRIDGE_CHILD_REMOVED.
  */
 typedef struct {
-    const char *child_thing_name;             /**< Removed child thing name. */
-    const char *bridge_local_id;              /**< Identifier supplied by the bridge. */
+    char child_thing_name[ESP_RMAKER_THING_NAME_BUFFER_SIZE]; /**< Removed child thing name. */
+    char bridge_local_id[ESP_RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE];    /**< Identifier supplied by the bridge. */
 } esp_rmaker_event_bridge_child_removed_t;
 
 /**
  * @brief Event data for the bridge-child failure events.
  */
 typedef struct {
-    const char *child_suffix;                 /**< Suffix the caller requested (add) or NULL (remove). */
-    const char *bridge_local_id;              /**< Identifier supplied by the bridge. */
-    const char *error;                        /**< Error string from the cloud, or "timeout". */
+    char child_suffix[ESP_RMAKER_BRIDGE_CHILD_SUFFIX_BUF_SIZE];      /**< Suffix the caller requested (add) or "" (remove). */
+    char bridge_local_id[ESP_RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE]; /**< Identifier supplied by the bridge. */
+    char error[ESP_RMAKER_BRIDGE_ERROR_BUF_SIZE];              /**< Error string from the cloud, or "timeout". */
 } esp_rmaker_event_bridge_child_failed_t;
 
 /**
@@ -114,11 +147,14 @@ typedef struct {
  *
  * @param[in] child_suffix     The desired suffix component of the child's
  *                             thing name (after the ``<parent>--``
- *                             prefix). Must match ``[A-Za-z0-9_]{1,32}``
- *                             - single hyphens not permitted.
+ *                             prefix). Must match ``[A-Za-z0-9_]+``, max
+ *                             ::ESP_RMAKER_BRIDGE_CHILD_SUFFIX_LEN_MAX
+ *                             characters - single hyphens not permitted.
  * @param[in] bridge_local_id  The bridge-protocol identifier for this
  *                             child (e.g. Zigbee EUI-64). Used for
  *                             idempotency across bridge reboots.
+ *                             Max ::ESP_RMAKER_BRIDGE_LOCAL_ID_LEN_MAX
+ *                             characters.
  *
  * @return ESP_RMAKER_OK if the request was enqueued; the event-loop
  *         event reports the eventual outcome.

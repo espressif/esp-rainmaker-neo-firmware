@@ -14,6 +14,8 @@
 #include "bridge/bridge_internal.h"
 #include "bridge/bridge_child_nvs.h"
 #include "bridge/bridge_child_triggers_nvs.h"
+#include "constants/bridge.h"
+#include "constants/identity.h"
 #include "node_config_pending.h"
 #include "core_internal.h"
 #include "node_internal.h"
@@ -804,6 +806,29 @@ static void __post_event(int32_t event_id, const void *data, size_t data_len)
     osal_event_post(RMAKER_EVENT, event_id, (void *)data, data_len, OSAL_MAX_DELAY);
 }
 
+/* Copies src into an event field; NULL gives "". */
+static void __event_str(char *dst, size_t dst_size, const char *src)
+{
+    snprintf(dst, dst_size, "%s", src ? src : "");
+}
+
+static void __post_removed(const char *thing_name, const char *bridge_local_id)
+{
+    esp_rmaker_event_bridge_child_removed_t event;
+    __event_str(event.child_thing_name, sizeof(event.child_thing_name), thing_name);
+    __event_str(event.bridge_local_id, sizeof(event.bridge_local_id), bridge_local_id);
+    __post_event(RMAKER_EVENT_BRIDGE_CHILD_REMOVED, &event, sizeof(event));
+}
+
+static void __post_failed(int32_t event_id, const char *child_suffix, const char *bridge_local_id, const char *error)
+{
+    esp_rmaker_event_bridge_child_failed_t event;
+    __event_str(event.child_suffix, sizeof(event.child_suffix), child_suffix);
+    __event_str(event.bridge_local_id, sizeof(event.bridge_local_id), bridge_local_id);
+    __event_str(event.error, sizeof(event.error), error);
+    __post_event(event_id, &event, sizeof(event));
+}
+
 /* Called from bridge_events.c when a successful bridgeAck arrives with a
  * child_thing_name. Promotes the matching PENDING_ADD entry to READY and
  * fires RMAKER_EVENT_BRIDGE_CHILD_ADDED. */
@@ -827,11 +852,9 @@ void bridge_handle_ack_success_add(const char *child_thing_name)
     c->state = RMNG_BRIDGE_CHILD_STATE_READY;
     OSAL_LOGI(TAG, "success_add: promoted to READY thing=%s", child_thing_name);
 
-    esp_rmaker_event_bridge_child_added_t event = {
-        .child = c,
-        .child_thing_name = c->thing_name,
-        .bridge_local_id = c->bridge_local_id,
-    };
+    esp_rmaker_event_bridge_child_added_t event = { .child = c };
+    __event_str(event.child_thing_name, sizeof(event.child_thing_name), c->thing_name);
+    __event_str(event.bridge_local_id, sizeof(event.bridge_local_id), c->bridge_local_id);
     __unlock();
 
     __post_event(RMAKER_EVENT_BRIDGE_CHILD_ADDED, &event, sizeof(event));
@@ -866,12 +889,7 @@ void bridge_handle_ack_failure_add(const char *bridge_local_id, const char *chil
     }
     __unlock();
 
-    esp_rmaker_event_bridge_child_failed_t event = {
-        .child_suffix    = child_suffix,
-        .bridge_local_id = bridge_local_id,
-        .error           = error ? error : "",
-    };
-    __post_event(RMAKER_EVENT_BRIDGE_CHILD_ADD_FAILED, &event, sizeof(event));
+    __post_failed(RMAKER_EVENT_BRIDGE_CHILD_ADD_FAILED, child_suffix, bridge_local_id, error);
 }
 
 /* Called from bridge_events.c when a non-success bridgeAck is correlated
@@ -884,12 +902,7 @@ void bridge_handle_ack_failure_remove_by_local_id(const char *bridge_local_id, c
     if (!bridge_local_id) {
         return;
     }
-    esp_rmaker_event_bridge_child_failed_t event = {
-        .child_suffix    = NULL,
-        .bridge_local_id = bridge_local_id,
-        .error           = error ? error : "",
-    };
-    __post_event(RMAKER_EVENT_BRIDGE_CHILD_REMOVE_FAILED, &event, sizeof(event));
+    __post_failed(RMAKER_EVENT_BRIDGE_CHILD_REMOVE_FAILED, NULL, bridge_local_id, error);
 }
 
 /* Optimistic remove (called immediately after publish success). The
@@ -908,8 +921,10 @@ void bridge_handle_ack_success_remove_by_local_id(const char *bridge_local_id)
         return;
     }
 
-    char *thing_name_copy = c->thing_name ? OSAL_STRDUP_EXTRAM(c->thing_name) : NULL;
-    char *local_id_copy = c->bridge_local_id ? OSAL_STRDUP_EXTRAM(c->bridge_local_id) : NULL;
+    char thing_name[RMAKER_THING_NAME_BUFFER_SIZE];
+    char local_id[RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE];
+    __event_str(thing_name, sizeof(thing_name), c->thing_name);
+    __event_str(local_id, sizeof(local_id), c->bridge_local_id);
     /* Drop the node from the node-config pending list before
      * invalidating - the pending list holds the same node pointer, and
      * the drain otherwise would race against ``valid`` flipping
@@ -934,13 +949,7 @@ void bridge_handle_ack_success_remove_by_local_id(const char *bridge_local_id)
 
     node_config_pending_remove(gone_node);
 
-    esp_rmaker_event_bridge_child_removed_t event = {
-        .child_thing_name = thing_name_copy,
-        .bridge_local_id = local_id_copy,
-    };
-    __post_event(RMAKER_EVENT_BRIDGE_CHILD_REMOVED, &event, sizeof(event));
-    free(thing_name_copy);
-    free(local_id_copy);
+    __post_removed(thing_name, local_id);
 }
 
 /* Public API *****************************************************************/
@@ -1081,7 +1090,8 @@ esp_rmaker_error_t esp_rmaker_bridge_add_child(const char *child_suffix, const c
     if (!__initialized) {
         return ESP_RMAKER_INVALID_STATE;
     }
-    if (!bridge_internal_valid_suffix(child_suffix) || bridge_local_id == NULL || bridge_local_id[0] == '\0') {
+    if (!bridge_internal_valid_suffix(child_suffix) || bridge_local_id == NULL || bridge_local_id[0] == '\0' ||
+            strlen(bridge_local_id) > RMAKER_BRIDGE_LOCAL_ID_LEN_MAX) {
         return ESP_RMAKER_INVALID_ARG;
     }
 

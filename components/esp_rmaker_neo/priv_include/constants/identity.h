@@ -18,22 +18,12 @@
 #ifndef __CONSTANTS_IDENTITY_H__
 #define __CONSTANTS_IDENTITY_H__
 
+#include "esp_rmaker_node.h"
+
 /* Thing name ********************************************************************/
 
-/**
- * @brief Maximum length of an AWS IoT Thing name (excluding NUL).
- *
- * AWS IoT Core limits Thing names to 128 ASCII characters. Bridged child
- * Thing names follow the form ``<parent>--<suffix>`` and remain within
- * this cap because the parent and suffix are each constrained well below
- * half this length by the Lambda.
- */
-#define RMAKER_THING_NAME_LEN_MAX        128
-
-/**
- * @brief Buffer size for a NUL-terminated AWS IoT Thing name.
- */
-#define RMAKER_THING_NAME_BUFFER_SIZE    (RMAKER_THING_NAME_LEN_MAX + 1)
+#define RMAKER_THING_NAME_LEN_MAX        ESP_RMAKER_THING_NAME_LEN_MAX
+#define RMAKER_THING_NAME_BUFFER_SIZE    ESP_RMAKER_THING_NAME_BUFFER_SIZE
 
 /* Group / subgroup IDs **********************************************************/
 

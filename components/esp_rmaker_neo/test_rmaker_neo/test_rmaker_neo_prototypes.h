@@ -881,6 +881,7 @@ void test_bridge_suffix_validator(void);
 void test_bridge_parse_child_from_from_cloud_topic(void);
 void test_bridge_parse_child_and_shadow_from_params_topic(void);
 void test_bridge_public_api_arg_validation(void);
+void test_bridge_removed_event_carries_strings(void);
 void test_bridge_child_nvs_load_absent_returns_not_found(void);
 void test_bridge_child_nvs_store_load_roundtrip(void);
 void test_bridge_child_nvs_set_sched_ver_preserves_other_fields(void);
