@@ -462,6 +462,8 @@ int test_rmaker_neo_all_tests_unity(void)
     RUN_TEST(test_bridge_parse_child_from_from_cloud_topic_edge_cases);
     RUN_TEST(test_bridge_parse_child_and_shadow_from_params_topic_edge_cases);
     RUN_TEST(test_bridge_suffix_validator_extended);
+    RUN_TEST(test_bridge_param_persist_namespace);
+    RUN_TEST(test_bridge_param_persist_children_isolated);
     RUN_TEST(test_node_config_pending_init_idempotent);
     RUN_TEST(test_node_config_pending_add_rejects_null_ctx);
     RUN_TEST(test_node_config_pending_add_idempotent);

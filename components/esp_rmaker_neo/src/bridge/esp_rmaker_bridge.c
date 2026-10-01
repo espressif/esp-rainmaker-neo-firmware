@@ -185,6 +185,34 @@ esp_rmaker_error_t bridge_internal_compute_nvs_key(const char *bridge_local_id, 
     return esp_rmaker_convert_bytes_to_hex(hash, __NVS_KEY_RAW_BYTES, out, out_size);
 }
 
+esp_rmaker_error_t bridge_internal_compute_param_nvs_key(const char *bridge_local_id, const char *device_id,
+        const char *param_id, char *out, size_t out_size)
+{
+    if (!bridge_local_id || bridge_local_id[0] == '\0' || !device_id || !param_id || !out ||
+            out_size < RMAKER_NVS_KEY_LEN_MAX + 1) {
+        return ESP_RMAKER_INVALID_ARG;
+    }
+    size_t local_len = strlen(bridge_local_id) + 1;
+    size_t device_len = strlen(device_id) + 1;
+    size_t param_len = strlen(param_id) + 1;
+    size_t len = local_len + device_len + param_len;
+    char *input = OSAL_MALLOC_EXTRAM(len);
+    if (!input) {
+        return ESP_RMAKER_NO_MEM;
+    }
+    /* NUL separators keep "a/b" + "c" and "a" + "b/c" apart */
+    memcpy(input, bridge_local_id, local_len);
+    memcpy(input + local_len, device_id, device_len);
+    memcpy(input + local_len + device_len, param_id, param_len);
+    uint8_t hash[RMAKER_CRYPTO_SHA256_HASH_LEN];
+    esp_rmaker_error_t err = esp_rmaker_crypto_gen_sha256((const uint8_t *)input, len, hash);
+    free(input);
+    if (err != ESP_RMAKER_OK) {
+        return err;
+    }
+    return esp_rmaker_convert_bytes_to_hex(hash, __NVS_KEY_RAW_BYTES, out, out_size);
+}
+
 bool bridge_internal_valid_suffix(const char *s)
 {
     if (s == NULL || s[0] == '\0') {
@@ -940,6 +968,8 @@ void bridge_handle_ack_success_remove_by_local_id(const char *bridge_local_id)
      * forever on the next boot with no child to bind to.
      */
     esp_rmaker_schedule_service_erase_node(bridge_internal_child_node(c));
+    /* Erase the persisted param values of the child devices. */
+    (void)esp_rmaker_node_clear_stored_values(gone_node);
     /* Invalidate the slot. Downstream state ctx + timeseries entries
      * still hold a pointer to this slot's topic ctx but will reap
      * themselves on the next publish cycle when they see ``valid`` go

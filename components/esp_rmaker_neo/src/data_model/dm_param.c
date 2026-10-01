@@ -40,6 +40,11 @@
 /* Notify includes */
 #include "network/notify.h"
 
+#ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
+/* Bridge includes */
+#include "bridge/bridge_internal.h"
+#endif
+
 /* Global variables *******************************************************/
 
 /**
@@ -646,13 +651,49 @@ esp_rmaker_error_t esp_rmaker_param_update_and_notify(const esp_rmaker_param_t *
     return err;
 }
 
+/* Copies an NVS namespace or key name; fails if it is too long */
+static esp_rmaker_error_t __nvs_name_copy(char *dst, const char *src)
+{
+    size_t len = strlen(src);
+    if (len > RMAKER_NVS_KEY_LEN_MAX) {
+        return ESP_RMAKER_INVALID_ARG;
+    }
+    memcpy(dst, src, len + 1);
+    return ESP_RMAKER_OK;
+}
+
+esp_rmaker_error_t esp_rmaker_param_nvs_loc(const _esp_rmaker_param_t *param, esp_rmaker_param_nvs_loc_t *loc)
+{
+    if (!param || !param->id || !param->parent || !param->parent->id || !loc) {
+        return ESP_RMAKER_INVALID_ARG;
+    }
+#ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
+    esp_rmaker_bridge_child_handle_t child = bridge_internal_child_from_node(param->parent->parent);
+    if (child) {
+        (void)__nvs_name_copy(loc->ns, RMAKER_NVS_BRIDGE_PARAMS_NAMESPACE);
+        return bridge_internal_compute_param_nvs_key(bridge_internal_child_local_id(child), param->parent->id,
+                param->id, loc->key, sizeof(loc->key));
+    }
+#endif
+    esp_rmaker_error_t err = __nvs_name_copy(loc->ns, param->parent->id);
+    if (err != ESP_RMAKER_OK) {
+        return err;
+    }
+    return __nvs_name_copy(loc->key, param->id);
+}
+
 esp_rmaker_error_t esp_rmaker_param_get_stored_value(_esp_rmaker_param_t *param, esp_rmaker_param_val_t *val)
 {
     if (!param || !param->parent || !val) {
         return ESP_RMAKER_INVALID_ARG;
     }
+    esp_rmaker_param_nvs_loc_t loc;
+    esp_rmaker_error_t loc_err = esp_rmaker_param_nvs_loc(param, &loc);
+    if (loc_err != ESP_RMAKER_OK) {
+        return loc_err;
+    }
     osal_storage_handle_t handle;
-    osal_err_t err = osal_storage_open(RMAKER_NVS_PART_NAME, param->parent->id, OSAL_STORAGE_OPEN_READONLY, &handle);
+    osal_err_t err = osal_storage_open(RMAKER_NVS_PART_NAME, loc.ns, OSAL_STORAGE_OPEN_READONLY, &handle);
     if (err == OSAL_ERR_NVS_NAMESPACE_NOT_FOUND) {
         OSAL_LOGD(TAG, "NVS namespace not found for param %s; value has not yet been stored", param->id);
         return ESP_RMAKER_NOT_FOUND;
@@ -664,13 +705,13 @@ esp_rmaker_error_t esp_rmaker_param_get_stored_value(_esp_rmaker_param_t *param,
     if ((param->val.type == RMAKER_VAL_TYPE_STRING) || (param->val.type == RMAKER_VAL_TYPE_OBJECT) ||
             (param->val.type == RMAKER_VAL_TYPE_ARRAY)) {
         size_t len = 0;
-        if ((err = osal_storage_get(handle, param->id, NULL, &len, OSAL_STORAGE_TYPE_BINARY)) == OSAL_ERR_OK) {
+        if ((err = osal_storage_get(handle, loc.key, NULL, &len, OSAL_STORAGE_TYPE_BINARY)) == OSAL_ERR_OK) {
             char *s_val = OSAL_CALLOC_EXTRAM(1, len + 1);
             if (!s_val) {
                 OSAL_LOGE(TAG, "Failed to allocate memory for string value for param %s", param->id);
                 return ESP_RMAKER_NO_MEM;
             } else {
-                osal_storage_get(handle, param->id, s_val, &len, OSAL_STORAGE_TYPE_BINARY);
+                osal_storage_get(handle, loc.key, s_val, &len, OSAL_STORAGE_TYPE_BINARY);
                 s_val[len] = '\0';
                 val->type = param->val.type;
                 val->val.s = s_val;
@@ -678,7 +719,7 @@ esp_rmaker_error_t esp_rmaker_param_get_stored_value(_esp_rmaker_param_t *param,
         }
     } else {
         size_t len = sizeof(esp_rmaker_param_val_t);
-        err = osal_storage_get(handle, param->id, val, &len, OSAL_STORAGE_TYPE_BINARY);
+        err = osal_storage_get(handle, loc.key, val, &len, OSAL_STORAGE_TYPE_BINARY);
     }
     osal_storage_close(handle);
     if (err != OSAL_ERR_OK) {
@@ -693,8 +734,13 @@ esp_rmaker_error_t esp_rmaker_param_store_value(_esp_rmaker_param_t *param)
     if (!param || !param->parent) {
         return ESP_RMAKER_INVALID_ARG;
     }
+    esp_rmaker_param_nvs_loc_t loc;
+    esp_rmaker_error_t loc_err = esp_rmaker_param_nvs_loc(param, &loc);
+    if (loc_err != ESP_RMAKER_OK) {
+        return loc_err;
+    }
     osal_storage_handle_t handle;
-    osal_err_t err = osal_storage_open(RMAKER_NVS_PART_NAME, param->parent->id, OSAL_STORAGE_OPEN_READWRITE, &handle);
+    osal_err_t err = osal_storage_open(RMAKER_NVS_PART_NAME, loc.ns, OSAL_STORAGE_OPEN_READWRITE, &handle);
     if (err != OSAL_ERR_OK) {
         return ESP_RMAKER_FAIL;
     }
@@ -702,13 +748,13 @@ esp_rmaker_error_t esp_rmaker_param_store_value(_esp_rmaker_param_t *param)
             (param->val.type == RMAKER_VAL_TYPE_ARRAY)) {
         /* Store only if value is not NULL */
         if (param->val.val.s) {
-            err = osal_storage_set(handle, param->id, param->val.val.s, strlen(param->val.val.s), OSAL_STORAGE_TYPE_BINARY);
+            err = osal_storage_set(handle, loc.key, param->val.val.s, strlen(param->val.val.s), OSAL_STORAGE_TYPE_BINARY);
             osal_storage_commit(handle);
         } else {
             err = OSAL_ERR_OK;
         }
     } else {
-        err = osal_storage_set(handle, param->id, &param->val, __stored_val_len(param->val.type),
+        err = osal_storage_set(handle, loc.key, &param->val, __stored_val_len(param->val.type),
                                OSAL_STORAGE_TYPE_BINARY);
         osal_storage_commit(handle);
     }

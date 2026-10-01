@@ -29,6 +29,9 @@
 #include "esp_rmaker_state.h"
 #include "network/state_changes.h"
 
+/* NVS includes. */
+#include "constants/nvs.h"
+
 /* Structures *******************************************************/
 
 /**
@@ -147,6 +150,29 @@ esp_rmaker_error_t esp_rmaker_param_get_stored_value(_esp_rmaker_param_t *param,
  * @return ESP_RMAKER_OK on success, otherwise error code.
  */
 esp_rmaker_error_t esp_rmaker_param_store_value(_esp_rmaker_param_t *param);
+
+/** NVS location of a persisted param value. */
+typedef struct {
+    char ns[RMAKER_NVS_KEY_LEN_MAX + 1];  /**< Namespace. */
+    char key[RMAKER_NVS_KEY_LEN_MAX + 1]; /**< Key. */
+} esp_rmaker_param_nvs_loc_t;
+
+/**
+ * @brief Get the NVS namespace and key of a param in a device.
+ *
+ * @param[in] param Pointer to the param.
+ * @param[out] loc The location.
+ *
+ * @return ESP_RMAKER_OK on success, otherwise error code.
+ */
+esp_rmaker_error_t esp_rmaker_param_nvs_loc(const _esp_rmaker_param_t *param, esp_rmaker_param_nvs_loc_t *loc);
+
+/**
+ * @brief Load the stored values of all persistent params of an attached device.
+ *
+ * @param[in] device Pointer to the device.
+ */
+void esp_rmaker_device_load_stored_values(_esp_rmaker_device_t *device);
 
 /**
  * @brief Notify registered param update observers of an applied value update.

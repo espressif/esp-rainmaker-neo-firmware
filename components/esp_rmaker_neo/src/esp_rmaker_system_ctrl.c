@@ -603,11 +603,12 @@ esp_rmaker_error_t esp_rmaker_system_ctrl_clear_data_namespaces(void)
         RMAKER_NVS_LOCAL_CONFIG_NAMESPACE,
 #ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
         /* Per-child thing_name / group_info / ncfg_ver / checksum entries, per-child trigger
-         * entries and per-child schedule details. Factory reset must wipe all of these so the
-         * next bridge_init starts clean. */
+         * entries, per-child schedule details and child param values. Factory reset must wipe
+         * all of these so the next bridge_init starts clean. */
         RMAKER_NVS_BRIDGE_CHILDREN_NAMESPACE,
         RMAKER_NVS_BRIDGE_TRIGGERS_NAMESPACE,
         RMAKER_NVS_BRIDGE_SCHEDS_NAMESPACE,
+        RMAKER_NVS_BRIDGE_PARAMS_NAMESPACE,
 #endif
     };
 

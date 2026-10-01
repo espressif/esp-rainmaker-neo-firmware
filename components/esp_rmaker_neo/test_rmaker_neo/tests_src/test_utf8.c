@@ -274,6 +274,7 @@ void test_utf8_restore_invalid_stored_value(void)
                                 PROP_FLAG_READ | PROP_FLAG_PERSIST);
     __bulk_calls = 0;
     TEST_ASSERT_EQUAL(ESP_RMAKER_OK, esp_rmaker_device_add_param(device, param));
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, esp_rmaker_node_add_device(node, device));
 
     TEST_ASSERT_EQUAL_STRING("def", esp_rmaker_param_get_val(param)->val.s);
     TEST_ASSERT_EQUAL(0, __bulk_calls);
@@ -285,6 +286,7 @@ void test_utf8_restore_invalid_stored_value(void)
     free(stored.val.s);
 
     esp_rmaker_device_clear_stored_values(device);
+    esp_rmaker_node_remove_device(node, device);
     esp_rmaker_device_delete(device);
     __teardown(node);
 }
@@ -302,12 +304,14 @@ void test_utf8_restore_valid_stored_value(void)
     __bulk_calls = 0;
     memset(__bulk_last, 0, sizeof(__bulk_last));
     TEST_ASSERT_EQUAL(ESP_RMAKER_OK, esp_rmaker_device_add_param(device, param));
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, esp_rmaker_node_add_device(node, device));
 
     TEST_ASSERT_EQUAL_STRING(GOOD, esp_rmaker_param_get_val(param)->val.s);
     TEST_ASSERT_EQUAL(1, __bulk_calls);
     TEST_ASSERT_EQUAL_STRING(GOOD, __bulk_last);
 
     esp_rmaker_device_clear_stored_values(device);
+    esp_rmaker_node_remove_device(node, device);
     esp_rmaker_device_delete(device);
     __teardown(node);
 }

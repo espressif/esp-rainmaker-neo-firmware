@@ -67,6 +67,9 @@
  */
 #define RMAKER_NVS_BRIDGE_SCHEDS_NAMESPACE             "bridge_scheds"
 
+/** @brief Namespace for the persisted param values of all child devices, keyed by a hash of the param path. */
+#define RMAKER_NVS_BRIDGE_PARAMS_NAMESPACE             "bridge_params"
+
 /**
  * @brief Maximum length of an NVS key or namespace name (excluding NUL).
  * Matches the ESP-IDF NVS limit.

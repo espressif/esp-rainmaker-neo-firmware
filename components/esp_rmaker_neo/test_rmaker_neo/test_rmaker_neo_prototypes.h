@@ -910,6 +910,8 @@ void test_bridge_accessors_before_init(void);
 void test_bridge_parse_child_from_from_cloud_topic_edge_cases(void);
 void test_bridge_parse_child_and_shadow_from_params_topic_edge_cases(void);
 void test_bridge_suffix_validator_extended(void);
+void test_bridge_param_persist_namespace(void);
+void test_bridge_param_persist_children_isolated(void);
 
 /* Node config pending ********************************************************/
 

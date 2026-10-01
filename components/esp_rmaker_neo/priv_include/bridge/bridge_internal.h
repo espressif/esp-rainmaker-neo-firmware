@@ -306,6 +306,17 @@ esp_rmaker_error_t bridge_internal_compute_nvs_key(
     const char *bridge_local_id, char *out, size_t out_size);
 
 /**
+ * @brief Compute the NVS key of a persisted child param in ::RMAKER_NVS_BRIDGE_PARAMS_NAMESPACE.
+ *
+ * SHA-256 of the three NUL-terminated ids in sequence, first 7 bytes hex-encoded.
+ * Output buffer must be at least ``RMAKER_NVS_KEY_LEN_MAX + 1`` bytes.
+ *
+ * @return ESP_RMAKER_OK on success, otherwise error code.
+ */
+esp_rmaker_error_t bridge_internal_compute_param_nvs_key(
+    const char *bridge_local_id, const char *device_id, const char *param_id, char *out, size_t out_size);
+
+/**
  * @brief Acquire / release the bridge module's child-pool mutex.
  *
  * Exposed for data-model-specific bridge integrations that touch
