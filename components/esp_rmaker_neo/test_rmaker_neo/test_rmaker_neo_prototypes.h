@@ -887,6 +887,7 @@ void test_bridge_accessors_child_from_ctx_roundtrip(void);
 void test_bridge_accessors_child_from_ctx_after_invalidate(void);
 void test_bridge_accessors_version_progress(void);
 void test_bridge_accessors_reset_version_progress(void);
+void test_bridge_accessors_remove_child_on_work_queue(void);
 void test_bridge_accessors_find_by_thing_name_and_local_id(void);
 void test_bridge_accessors_slot_pool_exhaustion(void);
 void test_bridge_accessors_seed_child_arg_validation(void);

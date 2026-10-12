@@ -443,6 +443,7 @@ int test_rmaker_neo_all_tests_unity(void)
     RUN_TEST(test_bridge_accessors_child_from_ctx_after_invalidate);
     RUN_TEST(test_bridge_accessors_version_progress);
     RUN_TEST(test_bridge_accessors_reset_version_progress);
+    RUN_TEST(test_bridge_accessors_remove_child_on_work_queue);
     RUN_TEST(test_bridge_accessors_find_by_thing_name_and_local_id);
     RUN_TEST(test_bridge_accessors_slot_pool_exhaustion);
     RUN_TEST(test_bridge_accessors_seed_child_arg_validation);

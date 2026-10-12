@@ -34,6 +34,7 @@ extern "C" {
  *
  * This is the same body as the cloud manager's own work-queue task,
  * exposed for the bridge subscriber filter-#5 dispatch.
+ * @note Call it on the work queue.
  */
 void cloud_manager_internal_dispatch_payload(const esp_rmaker_topic_ctx_t *ctx,
         const char *payload_str,

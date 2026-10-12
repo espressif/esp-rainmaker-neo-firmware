@@ -28,6 +28,8 @@
 #include "bridge/bridge_internal.h"
 #include "network/mqtt_topics.h"
 #include "network/cloud/events.h"
+#include "network/common.h"
+#include "esp_rmaker_runtime_gate.h"
 
 #include "osal_event_loop.h"
 
@@ -271,6 +273,62 @@ void test_bridge_accessors_reset_version_progress(void)
     TEST_ASSERT_EQUAL_INT(8, b_sched->pending_version);
 
     __teardown();
+}
+
+static int s_publish_count = 0;
+
+static osal_err_t __publish_count(osal_mqtt_event_loop_channel_t *channel, const char *topic, size_t topic_len,
+                                  void *data, size_t data_len, osal_mqtt_QoS_t qos, bool retain)
+{
+    (void)channel; (void)topic; (void)topic_len; (void)data; (void)data_len; (void)qos; (void)retain;
+    s_publish_count++;
+    return OSAL_ERR_MQTT_NOT_CONNECTED;
+}
+
+static osal_err_t __publish_ok(osal_mqtt_event_loop_channel_t *channel, const char *topic, size_t topic_len,
+                               void *data, size_t data_len, osal_mqtt_QoS_t qos, bool retain)
+{
+    (void)channel; (void)topic; (void)topic_len; (void)data; (void)data_len; (void)qos; (void)retain;
+    return OSAL_ERR_OK;
+}
+
+void test_bridge_accessors_remove_child_on_work_queue(void)
+{
+    __setup();
+    esp_rmaker_bridge_child_handle_t a = bridge_internal_test_seed_child("A", "lid_a", "test--A");
+    esp_rmaker_bridge_child_handle_t b = bridge_internal_test_seed_child("B", "lid_b", "test--B");
+    TEST_ASSERT_NOT_NULL(a);
+    TEST_ASSERT_NOT_NULL(b);
+    osal_mqtt_impl_t saved_impl = esp_rmaker_mqtt_impl;
+    esp_rmaker_runtime_gate_set_active(true);
+
+    /* A failed publish keeps the child, so that the app can remove it again */
+    a->state = RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE;
+    esp_rmaker_mqtt_impl.publish = __publish_count;
+    bridge_internal_test_run_remove_child("lid_a");
+    bool kept_on_failure = bridge_internal_find_by_local_id("lid_a") == a;
+    esp_rmaker_bridge_child_state_t state_after_failure = a->state;
+
+    /* A sent remove frees the slot */
+    a->state = RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE;
+    esp_rmaker_mqtt_impl.publish = __publish_ok;
+    bridge_internal_test_run_remove_child("lid_a");
+    bool freed = bridge_internal_find_by_local_id("lid_a") == NULL;
+
+    /* A task for a child that is not PENDING_REMOVE does nothing */
+    bridge_internal_test_run_remove_child("lid_b");
+    bool other_kept = bridge_internal_find_by_local_id("lid_b") == b;
+    esp_rmaker_bridge_child_state_t other_state = b->state;
+
+    esp_rmaker_runtime_gate_set_active(false);
+    esp_rmaker_mqtt_impl = saved_impl;
+    __teardown();
+
+    TEST_ASSERT_TRUE(kept_on_failure);
+    TEST_ASSERT_EQUAL(RMNG_BRIDGE_CHILD_STATE_READY, state_after_failure);
+    TEST_ASSERT_TRUE(freed);
+    TEST_ASSERT_TRUE(other_kept);
+    TEST_ASSERT_EQUAL(RMNG_BRIDGE_CHILD_STATE_READY, other_state);
 }
 
 /* find_by_thing_name / find_by_local_id round-trip *************************/

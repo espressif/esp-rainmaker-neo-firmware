@@ -28,6 +28,7 @@
 
 #include "esp_rmaker_common_events.h"
 #include "esp_rmaker_work_queue.h"
+#include "esp_rmaker_runtime_gate.h"
 #include "osal_event_loop.h"
 
 /* Crypto + hex utilities for NVS key derivation. */
@@ -116,6 +117,8 @@ static bool __has_disconnected = false;
 
 /** Guard for the child pool and per-child mutable fields. */
 static osal_semaphore_handle_t __children_mutex = NULL;
+
+static void __remove_child_task(void *arg);
 
 #if CONFIG_ESP_RMAKER_NEO_HOST_CTRL
 /** Single registered per-child event observer + its private cookie.
@@ -383,6 +386,18 @@ esp_rmaker_bridge_child_handle_t bridge_internal_find_by_local_id(const char *br
     return c;
 }
 
+bool bridge_internal_remove_pending_by_local_id(const char *bridge_local_id)
+{
+    if (!bridge_local_id) {
+        return false;
+    }
+    __lock();
+    struct esp_rmaker_bridge_child *c = __find_by_local_id_locked(bridge_local_id);
+    bool pending = c && c->state == RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE;
+    __unlock();
+    return pending;
+}
+
 esp_rmaker_bridge_child_handle_t bridge_internal_find_by_nvs_key(const char *nvs_key)
 {
     if (!nvs_key || !nvs_key[0]) {
@@ -521,6 +536,14 @@ void bridge_internal_child_set_group_setup_done(esp_rmaker_bridge_child_handle_t
 }
 
 /* Test-only helpers ********************************************************/
+
+void bridge_internal_test_run_remove_child(const char *bridge_local_id)
+{
+    char *local_id = bridge_local_id ? OSAL_STRDUP_EXTRAM(bridge_local_id) : NULL;
+    if (local_id) {
+        __remove_child_task(local_id);
+    }
+}
 
 esp_rmaker_bridge_child_handle_t bridge_internal_test_seed_child(
     const char *child_suffix, const char *bridge_local_id, const char *thing_name)
@@ -959,7 +982,13 @@ esp_rmaker_error_t esp_rmaker_bridge_add_child(const char *child_suffix, const c
     }
 
     __lock();
-    if (__find_by_local_id_locked(bridge_local_id) != NULL) {
+    struct esp_rmaker_bridge_child *known = __find_by_local_id_locked(bridge_local_id);
+    if (known && known->state == RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE) {
+        __unlock();
+        OSAL_LOGW(TAG, "add_child: bridge_local_id waits for its remove; add again after REMOVED");
+        return ESP_RMAKER_INVALID_STATE;
+    }
+    if (known != NULL) {
         /* Already known locally - caller should subscribe to the event
          * loop to learn about the existing child rather than calling
          * again. Treat as a no-op success. */
@@ -989,6 +1018,36 @@ esp_rmaker_error_t esp_rmaker_bridge_add_child(const char *child_suffix, const c
     return ESP_RMAKER_OK;
 }
 
+/* Sets a PENDING_REMOVE child back to READY, so that the app can remove it again */
+static void __remove_child_undo(const char *local_id)
+{
+    __lock();
+    struct esp_rmaker_bridge_child *c = __find_by_local_id_locked(local_id);
+    if (c && c->state == RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE) {
+        c->state = RMNG_BRIDGE_CHILD_STATE_READY;
+    }
+    __unlock();
+}
+
+/* Frees the slot on the work queue, where child replies and READY promotions also run */
+static void __remove_child_task(void *arg)
+{
+    char *local_id = arg;
+    __lock();
+    struct esp_rmaker_bridge_child *c = __initialized ? __find_by_local_id_locked(local_id) : NULL;
+    bool pending = c && c->state == RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE;
+    __unlock();
+    if (pending) {
+        esp_rmaker_error_t err = esp_rmaker_should_do_work() ? bridge_to_cloud_publish_remove_child(c) : ESP_RMAKER_INVALID_STATE;
+        if (err != ESP_RMAKER_OK) {
+            OSAL_LOGE(TAG, "remove_child: removeChild publish failed: %d", err);
+            __remove_child_undo(local_id);
+            bridge_handle_ack_failure_remove_by_local_id(local_id, "publish failed");
+        }
+    }
+    free(local_id);
+}
+
 esp_rmaker_error_t esp_rmaker_bridge_remove_child(esp_rmaker_bridge_child_handle_t child)
 {
     if (!__initialized) {
@@ -1003,10 +1062,21 @@ esp_rmaker_error_t esp_rmaker_bridge_remove_child(esp_rmaker_bridge_child_handle
         __unlock();
         return ESP_RMAKER_INVALID_STATE;
     }
-    child->state = RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE;
+    char *local_id = child->bridge_local_id ? OSAL_STRDUP_EXTRAM(child->bridge_local_id) : NULL;
+    if (local_id) {
+        child->state = RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE;
+    }
     __unlock();
+    if (!local_id) {
+        return ESP_RMAKER_NO_MEM;
+    }
 
-    return bridge_to_cloud_publish_remove_child(child);
+    if (esp_rmaker_work_queue_add_task(__remove_child_task, local_id) != ESP_RMAKER_OK) {
+        __remove_child_undo(local_id);
+        free(local_id);
+        return ESP_RMAKER_FAIL;
+    }
+    return ESP_RMAKER_OK;
 }
 
 esp_rmaker_error_t esp_rmaker_bridge_child_mark_online(esp_rmaker_bridge_child_handle_t child, bool online)

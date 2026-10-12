@@ -187,6 +187,11 @@ esp_rmaker_bridge_child_handle_t bridge_internal_find_by_local_id(
     const char *bridge_local_id);
 
 /**
+ * @brief True if a child with this identifier waits for its queued remove.
+ */
+bool bridge_internal_remove_pending_by_local_id(const char *bridge_local_id);
+
+/**
  * @brief Look up a child by its derived NVS key (14-char hex of
  *        ``SHA-256(bridge_local_id)[0:7]``; see
  *        ::bridge_internal_child_nvs_key). Any state.
@@ -434,6 +439,11 @@ esp_rmaker_bridge_child_handle_t bridge_internal_test_seed_child(
  * @return ESP_RMAKER_INVALID_STATE if the bridge is still initialized.
  */
 esp_rmaker_error_t bridge_internal_test_free_pool(void);
+
+/**
+ * @brief Run the queued remove of a PENDING_REMOVE child, as the work queue does.
+ */
+void bridge_internal_test_run_remove_child(const char *bridge_local_id);
 
 /* Pure helpers (exposed for unit testing) ***********************************/
 

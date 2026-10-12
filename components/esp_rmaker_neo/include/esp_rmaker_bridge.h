@@ -122,6 +122,7 @@ typedef struct {
  *
  * @return ESP_RMAKER_OK if the request was enqueued; the event-loop
  *         event reports the eventual outcome.
+ * @return ESP_RMAKER_INVALID_STATE if a child with this ``bridge_local_id`` waits for its remove.
  */
 esp_rmaker_error_t esp_rmaker_bridge_add_child(
     const char *child_suffix,
@@ -143,6 +144,8 @@ esp_rmaker_error_t esp_rmaker_bridge_add_child(
  * e.g. re-issuing ``add_child`` if the child must remain registered.
  *
  * After the ``REMOVED`` event fires, the handle is no longer valid.
+ *
+ * @note A failed publish posts only ``RMAKER_EVENT_BRIDGE_CHILD_REMOVE_FAILED``; the child stays registered.
  *
  * @param[in] child  Handle returned in the ``_ADDED`` event.
  *
