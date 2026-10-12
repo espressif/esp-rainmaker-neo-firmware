@@ -736,7 +736,8 @@ def test_firmware_group_info_empty(
         node_host_ctrl.clear_on_group_info()
         node_host_ctrl.clear_on_state_reported()
         user.do_user_node_assoc(device=node_host_ctrl, group_id=old_group_info)
-        assert node_host_ctrl.wait_on_group_info(5000), (
+        # The flag comes after the reconnect, when the new group is confirmed
+        assert node_host_ctrl.wait_on_group_info(60000), (
             "Node did not receive group info after re-association"
         )
         sleep(1)  # wait for forced reconnect event
@@ -787,7 +788,8 @@ def test_firmware_group_info_empty(
             "Test Empty Group", node_host_ctrl, user, user1_group_api
         )
         assert new_group_id is not None, "Failed to create new empty group"
-        assert node_host_ctrl.wait_on_group_info(5000), (
+        # The flag comes after the reconnect, when the new group is confirmed
+        assert node_host_ctrl.wait_on_group_info(60000), (
             "Node did not receive group info after migration"
         )
         sleep(1)  # wait for forced reconnect event
@@ -1474,9 +1476,10 @@ def test_firmware_group_migration(configured_associated_user1_node_host_ctrl):
 
     def check_migration(group_info_str, is_primary_change=False):
         # Wait for group info, state started listening, and state reported
-        assert node_host_ctrl.wait_on_group_info(5000), (
-            "Node did not receive group info"
-        )
+        # For a primary change, the flag comes after the reconnect
+        assert node_host_ctrl.wait_on_group_info(
+            60000 if is_primary_change else 5000
+        ), "Node did not receive group info"
         if is_primary_change:
             assert node_host_ctrl.wait_on_online(60000), "Node did not go online"
         # For a primary change, the initial force reconnect may not get the new policy in time, so this waits for the reconnect mechanism to re-fetch the policy.

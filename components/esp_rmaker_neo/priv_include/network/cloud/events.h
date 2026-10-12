@@ -76,6 +76,7 @@ typedef struct {
     uint16_t events_processed; /**< Events that have been processed. */
     uint16_t events_pending; /**< After processing, the number of events that are pending a send. */
     const esp_rmaker_topic_ctx_t *ctx; /**< Topic ctx for the source payload (NULL -> self). */
+    uint32_t conn_gen; /**< MQTT connection generation on which the source payload arrived. */
 } esp_rmaker_cloud_events_tracker_t;
 
 /**

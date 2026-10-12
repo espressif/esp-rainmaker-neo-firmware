@@ -38,6 +38,8 @@
 
 /* Core internal includes */
 #include "core_internal.h"
+#include "network/mqtt_topics.h"
+#include "timeseries.h"
 
 /* NVS includes */
 #include "constants/nvs.h"
@@ -106,6 +108,9 @@ const esp_rmaker_cloud_event_builder_t RMAKER_CLOUD_EVENT_BUILDERS[] = {
  * @brief Tag for logging.
  */
 static const char *TAG = "rmng_net_cloud_evt";
+
+/* Connection generation on which the self primary group changed; its gate stays closed */
+static uint32_t s_primary_changed_gen = 0;
 
 /**
  * @brief Self-only version-handshake progress for the two services that
@@ -354,6 +359,7 @@ static void __getGroupInfo_self(esp_rmaker_cloud_events_tracker_t *p_events_trac
 {
     bool should_setup_for_group_info = false;
     bool migrated = false;
+    bool primary_changed = false;
     char *old_group_info_str = esp_rmaker_local_config_get_group_info_str();
     /* Nothing stored and "" both mean no group, so a node that boots outside any group posts nothing. */
     const bool changed = strcmp(old_group_info_str ? old_group_info_str : "", group_info_str) != 0;
@@ -386,7 +392,6 @@ static void __getGroupInfo_self(esp_rmaker_cloud_events_tracker_t *p_events_trac
         }
 
         /* Primary-ID change forces a reconnect to refresh IoT policy. */
-        bool primary_changed = false;
         if (primary[0] != '\0') {
             char old_primary[RMAKER_CLOUD_GROUP_INFO_PRIMARY_BUFFER_SIZE];
             size_t num_old_subgroups = 0;
@@ -407,6 +412,9 @@ static void __getGroupInfo_self(esp_rmaker_cloud_events_tracker_t *p_events_trac
             osal_err_t mqtt_err = esp_rmaker_mqtt_impl.force_reconnect();
             if (mqtt_err != OSAL_ERR_OK) {
                 OSAL_LOGW(TAG, "Failed to force reconnect to MQTT");
+                /* No new generation comes, so set up on this connection; a closed gate would stay closed */
+                primary_changed = false;
+                should_setup_for_group_info = true;
             }
         }
 
@@ -426,7 +434,24 @@ static void __getGroupInfo_self(esp_rmaker_cloud_events_tracker_t *p_events_trac
     }
     OSAL_LOGI(TAG, "Group info string set to '%s'", group_info_str);
     p_events_tracker->events_processed |= (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getGroupInfo);
-    esp_rmaker_event_flags_set_group_info_received();
+    /* A primary change closes the gate on this generation; the reconnect refreshes the policy */
+    if (primary_changed) {
+        s_primary_changed_gen = p_events_tracker->conn_gen;
+        esp_rmaker_topic_ctx_self_group_confirmed(0);
+    }
+    bool gate_opens = p_events_tracker->conn_gen != s_primary_changed_gen &&
+                      p_events_tracker->conn_gen == esp_rmaker_core_connection_gen() &&
+                      !esp_rmaker_topic_ctx_group_usable(&esp_rmaker_topic_ctx_self);
+    if (gate_opens) {
+        esp_rmaker_topic_ctx_self_group_confirmed(p_events_tracker->conn_gen);
+        timeseries_kick();
+    }
+    /* The host reads the named shadow on this flag, so the flag follows the gate */
+    if (esp_rmaker_topic_ctx_group_usable(&esp_rmaker_topic_ctx_self)) {
+        esp_rmaker_event_flags_set_group_info_received();
+    } else {
+        esp_rmaker_event_flags_clear_group_info_received();
+    }
 
     /* Setup for new group info */
     if (should_setup_for_group_info) {
@@ -436,6 +461,9 @@ static void __getGroupInfo_self(esp_rmaker_cloud_events_tracker_t *p_events_trac
         }
         esp_rmaker_state_attempt_start_listening(RMAKER_NETWORK_SUBSCRIPTION_TIMEOUT_MS_CRITICAL);
         esp_rmaker_state_schedule_report(true);
+    } else if (gate_opens) {
+        /* Send the updates that the closed gate held */
+        esp_rmaker_state_schedule_report(false);
     }
 
     if (changed) {
@@ -470,6 +498,8 @@ static void __getGroupInfo_child(esp_rmaker_cloud_events_tracker_t *p_events_tra
      * state - both present old="". Treat any change incl. ""->X as a migration
      * and delete the old shadow. */
     bool migrated = (old != NULL) && (strcmp(old, group_info_str) != 0);
+    /* Read old now; the setter below frees it */
+    const bool first_set = (old == NULL) || (old[0] == '\0');
 
     if (migrated) {
         OSAL_LOGI(TAG, "Child group info migrating from '%s' to '%s'", old, group_info_str);
@@ -495,7 +525,6 @@ static void __getGroupInfo_child(esp_rmaker_cloud_events_tracker_t *p_events_tra
      *
      * Gate: fire on first set, on migration, OR on the first getGroupInfo
      * since boot. */
-    const bool first_set = (old == NULL) || (old[0] == '\0');
     const bool needs_session_setup = !bridge_internal_child_group_setup_done(child);
     const bool committed = bridge_internal_child_devices_committed(child);
     /* Only report once the consumer has committed the child's devices, else the

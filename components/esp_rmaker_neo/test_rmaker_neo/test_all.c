@@ -90,6 +90,10 @@ int test_rmaker_neo_all_tests_unity(void)
     RUN_TEST(test_timeseries_queue_behavior);
     RUN_TEST(test_timeseries_failed_publish_keeps_queue_order);
     RUN_TEST(test_timeseries_bad_entry_is_dropped);
+    RUN_TEST(test_timeseries_waits_for_group_confirmed);
+#ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
+    RUN_TEST(test_timeseries_removed_child_entry_is_dropped);
+#endif
 
     /* Local control endpoint protocol *********************************************/
     RUN_TEST(test_local_ctrl_get_params_fragment_walk);
@@ -218,6 +222,7 @@ int test_rmaker_neo_all_tests_unity(void)
     RUN_TEST(test_cloud_event_timesync_response_ignores_invalid_time);
     RUN_TEST(test_cloud_event_sched_version_reset_drops_stale_details);
     RUN_TEST(test_cloud_event_trigger_version_reset_drops_stale_details);
+    RUN_TEST(test_cloud_setup_resends_only_missing_events);
     RUN_TEST(test_cloud_manager_failed_send_releases_context);
     RUN_TEST(test_cloud_manager_newer_send_supersedes_context);
     RUN_TEST(test_cloud_manager_response_during_failed_send);
@@ -247,6 +252,8 @@ int test_rmaker_neo_all_tests_unity(void)
     RUN_TEST(test_notify_init_deinit);
     RUN_TEST(test_notify_send_invalid_args);
     RUN_TEST(test_notify_send_payload_generator_fail);
+    RUN_TEST(test_notify_send_waits_for_group_confirmed);
+    RUN_TEST(test_notify_send_sync_holds_until_group_confirmed);
     RUN_TEST(test_notify_send_push_no_node_rejected);
     RUN_TEST(test_notify_send_push_routes_by_update_id);
     RUN_TEST(test_notify_param_update_and_notify_publishes_push);
@@ -384,6 +391,7 @@ int test_rmaker_neo_all_tests_unity(void)
     RUN_TEST(test_state_changes_init_deinit);
     RUN_TEST(test_state_changes_concurrent_mark_and_drain);
     RUN_TEST(test_state_report_success_rearms_late_update);
+    RUN_TEST(test_state_report_holds_until_group_confirmed);
     RUN_TEST(test_state_update_id_compare_orders_by_address);
     RUN_TEST(test_get_all_rejects_null_ctx);
     RUN_TEST(test_get_all_self_ctx_returns_self_params_only);
@@ -443,6 +451,8 @@ int test_rmaker_neo_all_tests_unity(void)
     RUN_TEST(test_bridge_accessors_child_from_ctx_after_invalidate);
     RUN_TEST(test_bridge_accessors_version_progress);
     RUN_TEST(test_bridge_accessors_reset_version_progress);
+    RUN_TEST(test_bridge_accessors_child_not_gated);
+    RUN_TEST(test_bridge_accessors_cloud_info_retry_until_replied);
     RUN_TEST(test_bridge_accessors_remove_child_on_work_queue);
     RUN_TEST(test_bridge_accessors_find_by_thing_name_and_local_id);
     RUN_TEST(test_bridge_accessors_slot_pool_exhaustion);

@@ -12,6 +12,7 @@
 /* Declarations */
 #include "network/mqtt_topics.h"
 #include "local_config.h"
+#include "core_internal.h"
 #include "constants/identity.h"
 #include "sdkconfig.h"
 
@@ -62,6 +63,22 @@ const esp_rmaker_topic_ctx_t esp_rmaker_topic_ctx_self = {
     .priv = NULL,
     .valid = NULL, /* always valid - program-lifetime singleton */
 };
+
+/* Connection generation on which the cloud confirmed the self group; 0 = never */
+static uint32_t s_self_group_confirmed_gen = 0;
+
+bool esp_rmaker_topic_ctx_group_usable(const esp_rmaker_topic_ctx_t *ctx)
+{
+    if (ctx && ctx != &esp_rmaker_topic_ctx_self) {
+        return true;
+    }
+    return __atomic_load_n(&s_self_group_confirmed_gen, __ATOMIC_ACQUIRE) == esp_rmaker_core_connection_gen();
+}
+
+void esp_rmaker_topic_ctx_self_group_confirmed(uint32_t gen)
+{
+    __atomic_store_n(&s_self_group_confirmed_gen, gen, __ATOMIC_RELEASE);
+}
 
 int esp_rmaker_topic_ctx_resolve_thing_name(const esp_rmaker_topic_ctx_t *ctx, char *buf, size_t buf_size)
 {

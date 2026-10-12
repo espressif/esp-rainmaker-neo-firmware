@@ -83,6 +83,7 @@ typedef struct {
 typedef struct {
     esp_rmaker_network_payload_t *p_payload;
     const esp_rmaker_topic_ctx_t *ctx;
+    uint32_t conn_gen; /**< Connection generation at receive time */
 } __cloud_manager_dispatch_task_arg_t;
 
 typedef struct {
@@ -521,6 +522,7 @@ static void __cloud_manager_subscribe_cb( const char *topic, size_t topic_len, v
     }
     arg->p_payload = p_payload;
     arg->ctx = &esp_rmaker_topic_ctx_self;
+    arg->conn_gen = esp_rmaker_core_connection_gen();
 
     /* Add to work queue */
     esp_rmaker_error_t err = esp_rmaker_work_queue_add_task(__payload_handler_task, arg);
@@ -538,7 +540,7 @@ static void __cloud_manager_subscribe_cb( const char *topic, size_t topic_len, v
  * Self path: ``ctx == &esp_rmaker_topic_ctx_self``.
  * Child path: ``ctx`` is the slot's stable topic ctx pointer.
  */
-static void __dispatch_parsed_payload(const esp_rmaker_topic_ctx_t *ctx, const char *payload_str, size_t payload_len)
+static void __dispatch_parsed_payload(const esp_rmaker_topic_ctx_t *ctx, uint32_t conn_gen, const char *payload_str, size_t payload_len)
 {
     jparse_ctx_t jctx;
     if (json_parse_start(&jctx, (char *)payload_str, (int)payload_len) != 0) {
@@ -574,6 +576,7 @@ static void __dispatch_parsed_payload(const esp_rmaker_topic_ctx_t *ctx, const c
             .events_processed = 0,
             .events_pending = 0,
             .ctx = ctx,
+            .conn_gen = conn_gen,
         };
 
         for (int i = 0; i < num_events; i++) {
@@ -608,6 +611,17 @@ static void __dispatch_parsed_payload(const esp_rmaker_topic_ctx_t *ctx, const c
             }
         }
 
+        if (conn_gen == esp_rmaker_core_connection_gen()) {
+            if (ctx == &esp_rmaker_topic_ctx_self) {
+                esp_rmaker_core_cloud_info_replied(events_tracker.events_processed);
+            }
+#ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
+            else {
+                bridge_internal_child_cloud_info_replied(bridge_internal_child_from_ctx(ctx), events_tracker.events_processed);
+            }
+#endif
+        }
+
         uint16_t pending_events = __send_any_pending_events(&events_tracker);
 
         /* Version retry on details-fetch failure is wired for the self
@@ -625,7 +639,7 @@ static void __dispatch_parsed_payload(const esp_rmaker_topic_ctx_t *ctx, const c
     json_parse_end(&jctx);
 }
 
-void cloud_manager_internal_dispatch_payload(const esp_rmaker_topic_ctx_t *ctx, const char *payload_str, size_t payload_len)
+void cloud_manager_internal_dispatch_payload(const esp_rmaker_topic_ctx_t *ctx, uint32_t conn_gen, const char *payload_str, size_t payload_len)
 {
     if (!payload_str || payload_len == 0) {
         return;
@@ -633,7 +647,7 @@ void cloud_manager_internal_dispatch_payload(const esp_rmaker_topic_ctx_t *ctx, 
     if (!ctx) {
         ctx = &esp_rmaker_topic_ctx_self;
     }
-    __dispatch_parsed_payload(ctx, payload_str, payload_len);
+    __dispatch_parsed_payload(ctx, conn_gen, payload_str, payload_len);
 }
 
 static void __payload_handler_task(void *arg_in)
@@ -654,7 +668,7 @@ static void __payload_handler_task(void *arg_in)
     }
     esp_rmaker_network_payload_t *p_payload = arg->p_payload;
     if (p_payload) {
-        __dispatch_parsed_payload(arg->ctx,
+        __dispatch_parsed_payload(arg->ctx, arg->conn_gen,
                                   (const char *)p_payload->payload,
                                   p_payload->payload_len);
         esp_rmaker_network_free_payload(p_payload);

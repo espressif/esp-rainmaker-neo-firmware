@@ -696,10 +696,54 @@ static esp_rmaker_error_t __state_report_visitor(const esp_rmaker_node_t *node, 
     return ESP_RMAKER_OK;
 }
 
+/* Insert the timeseries values of the pending updates into the timeseries queue */
+static void __push_timeseries_locked(const esp_rmaker_node_t *node_handle, node_state_pipeline_state_t *ctx)
+{
+    for (esp_rmaker_state_update_info_t *current = ctx->head; current != NULL; current = current->next) {
+        if (current->flags != RMAKER_STATE_UPDATE_FLAG_NONE || current->ts_queued) {
+            continue;
+        }
+        bool is_ts = false, is_ts_cumulative = false;
+        esp_rmaker_error_t err = data_model_timeseries_enabled_for_update_id(current->update_id, &is_ts, &is_ts_cumulative);
+        if (err != ESP_RMAKER_OK) {
+            OSAL_LOGE(TAG, "Failed to check if update ID is a time series: %d", err);
+            continue;
+        }
+        if (is_ts) {
+            esp_rmaker_param_val_t val;
+            err = data_model_state_update_id_get_value(current->update_id, &val);
+            if (err != ESP_RMAKER_OK) {
+                OSAL_LOGE(TAG, "Failed to get value of update ID: %d", err);
+                continue;
+            }
+            /* Check the timestamp of the entry, not the clock now, which may have synced since */
+            if (!osal_timesync_epoch_ms_is_valid((int64_t)current->timestamp_ms)) {
+                OSAL_LOGW(TAG, "Dropping timeseries point with pre-sync timestamp (~%" PRIu32 ").",
+                          (uint32_t)(current->timestamp_ms / 1000));
+                continue;
+            }
+            /* Tag the ts entry with its owning topic ctx so the publish
+             * path can pick the correct topic. */
+            err = timeseries_push_data_new(esp_rmaker_node_topic_ctx(node_handle), current->update_id, &val, current->timestamp_ms, is_ts_cumulative);
+            if (err != ESP_RMAKER_OK) {
+                OSAL_LOGE(TAG, "Failed to push timeseries data: %d", err);
+                continue;
+            }
+            current->ts_queued = true;
+        }
+    }
+}
+
 static void __publish_node_locked(const esp_rmaker_node_t *node_handle, state_report_notify_info_t *p_notify_info, bool *out_failed_any)
 {
     node_state_pipeline_state_t *ctx = __pipeline_of(node_handle);
     if (!ctx || ctx->head == NULL) {
+        return;
+    }
+    /* Keep the updates pending; the getGroupInfo response schedules the report */
+    if (!esp_rmaker_topic_ctx_group_usable(esp_rmaker_node_topic_ctx(node_handle))) {
+        OSAL_LOGD(TAG, "Group info not confirmed yet; holding state report");
+        __push_timeseries_locked(node_handle, ctx);
         return;
     }
     bool is_self = esp_rmaker_node_is_self(node_handle);
@@ -831,44 +875,7 @@ static void __publish_node_locked(const esp_rmaker_node_t *node_handle, state_re
         }
     }
 
-    /* Insert the values into timeseries queue */
-    for (esp_rmaker_state_update_info_t *current = ctx->head; current != NULL; current = current->next) {
-        if (current->flags != RMAKER_STATE_UPDATE_FLAG_NONE) {
-            continue;
-        }
-        bool is_ts = false, is_ts_cumulative = false;
-        err = data_model_timeseries_enabled_for_update_id(current->update_id, &is_ts, &is_ts_cumulative);
-        if (err != ESP_RMAKER_OK) {
-            OSAL_LOGE(TAG, "Failed to check if update ID is a time series: %d", err);
-            continue;
-        }
-        if (is_ts) {
-            esp_rmaker_param_val_t val;
-            err = data_model_state_update_id_get_value(current->update_id, &val);
-            if (err != ESP_RMAKER_OK) {
-                OSAL_LOGE(TAG, "Failed to get value of update ID: %d", err);
-                continue;
-            }
-            /* Time-series points stamp a wall-clock timestamp. Validate the
-             * entry's OWN timestamp (captured at insert time), not the clock
-             * at publish time: in the decoupled flow the clock may sync
-             * between insert and this flush, which would otherwise let a
-             * ~1970 point through. Drop exactly the points stamped before the
-             * clock was valid (also covers the ctx_failed republish path). */
-            if (!osal_timesync_epoch_ms_is_valid((int64_t)current->timestamp_ms)) {
-                OSAL_LOGW(TAG, "Dropping timeseries point with pre-sync timestamp (~%" PRIu32 ").",
-                          (uint32_t)(current->timestamp_ms / 1000));
-                continue;
-            }
-            /* Tag the ts entry with its owning topic ctx so the publish
-             * path can pick the correct topic. */
-            err = timeseries_push_data_new(esp_rmaker_node_topic_ctx(node_handle), current->update_id, &val, current->timestamp_ms, is_ts_cumulative);
-            if (err != ESP_RMAKER_OK) {
-                OSAL_LOGE(TAG, "Failed to push timeseries data: %d", err);
-                continue;
-            }
-        }
-    }
+    __push_timeseries_locked(node_handle, ctx);
 
 drop:
     /* A size or fill failure repeats on retry, so drop the list as on success. */
@@ -932,7 +939,8 @@ static void __state_report_task(void *unused)
 static esp_rmaker_error_t __has_pending_visitor(const esp_rmaker_node_t *node, void *priv)
 {
     esp_rmaker_node_lock(node);
-    if (__pipeline_of(node)->head != NULL) {
+    /* A node behind the group gate waits for the getGroupInfo response instead */
+    if (__pipeline_of(node)->head != NULL && esp_rmaker_topic_ctx_group_usable(esp_rmaker_node_topic_ctx(node))) {
         *(bool *)priv = true;
     }
     esp_rmaker_node_unlock(node);
@@ -1274,6 +1282,7 @@ static esp_rmaker_error_t __insert_into_node_locked_full(
                 data_model_state_update_id_release(current->update_id);
                 current->update_id = update_id;
                 current->timestamp_ms = timestamp_ms;
+                current->ts_queued = false;
                 return ESP_RMAKER_ALREADY_EXISTS;
             }
             if (compare > 0) {

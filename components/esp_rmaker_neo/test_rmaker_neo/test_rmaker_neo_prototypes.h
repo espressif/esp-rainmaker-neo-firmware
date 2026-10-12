@@ -314,6 +314,10 @@ void test_timeseries_error_paths(void);
 void test_timeseries_queue_behavior(void);
 void test_timeseries_failed_publish_keeps_queue_order(void);
 void test_timeseries_bad_entry_is_dropped(void);
+void test_timeseries_waits_for_group_confirmed(void);
+#ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
+void test_timeseries_removed_child_entry_is_dropped(void);
+#endif
 
 /* Protobuf helpers ************************************************************/
 
@@ -589,6 +593,7 @@ void test_cloud_event_server_config_deinit_keeps_readers_safe(void);
 void test_cloud_event_server_config_stop_wakes_reader(void);
 void test_cloud_event_sched_version_reset_drops_stale_details(void);
 void test_cloud_event_trigger_version_reset_drops_stale_details(void);
+void test_cloud_setup_resends_only_missing_events(void);
 
 /* Cloud manager inbox */
 void test_cloud_manager_failed_send_releases_context(void);
@@ -733,6 +738,8 @@ void test_automation_parse_details_enabled_explicit_true_and_false_skips(void);
  */
 void test_notify_send_invalid_args(void);
 void test_notify_send_payload_generator_fail(void);
+void test_notify_send_waits_for_group_confirmed(void);
+void test_notify_send_sync_holds_until_group_confirmed(void);
 
 /**
  * @brief Test push notification routing via the state update ID.
@@ -800,6 +807,11 @@ void test_state_update_id_compare_orders_by_address(void);
  * @brief Test that a report success keeps a timer for an update that arrived during the run.
  */
 void test_state_report_success_rearms_late_update(void);
+
+/**
+ * @brief Test that a closed group gate holds the self state report until the reply.
+ */
+void test_state_report_holds_until_group_confirmed(void);
 
 /* get_all ctx filtering */
 void test_get_all_rejects_null_ctx(void);
@@ -887,6 +899,8 @@ void test_bridge_accessors_child_from_ctx_roundtrip(void);
 void test_bridge_accessors_child_from_ctx_after_invalidate(void);
 void test_bridge_accessors_version_progress(void);
 void test_bridge_accessors_reset_version_progress(void);
+void test_bridge_accessors_child_not_gated(void);
+void test_bridge_accessors_cloud_info_retry_until_replied(void);
 void test_bridge_accessors_remove_child_on_work_queue(void);
 void test_bridge_accessors_find_by_thing_name_and_local_id(void);
 void test_bridge_accessors_slot_pool_exhaustion(void);

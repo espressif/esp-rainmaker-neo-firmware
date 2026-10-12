@@ -750,6 +750,8 @@ esp_rmaker_error_t esp_rmaker_param_update_and_report(const esp_rmaker_param_t *
  * phone app is in background, not otherwise.
  * Eg. Alarm got triggered, temperature exceeded some threshold, etc.
  *
+ * @note After a (re)connect, the notification is dropped until the cloud confirms the node's group.
+ *
  * @param[in] param Parameter handle.
  * @param[in] val New value of the parameter.
  *

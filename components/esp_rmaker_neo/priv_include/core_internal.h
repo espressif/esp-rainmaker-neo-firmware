@@ -103,6 +103,21 @@ bool esp_rmaker_core_is_subscribed_to_cloud(void);
 #endif
 
 /**
+ * @brief Record the cloud info events with a usable reply on the current connection.
+ */
+void esp_rmaker_core_cloud_info_replied(uint16_t events);
+
+/**
+ * @brief Current MQTT connection generation; it goes up on each disconnect.
+ */
+uint32_t esp_rmaker_core_connection_gen(void);
+
+/**
+ * @brief Start a new connection generation, which closes the self group gate.
+ */
+void esp_rmaker_core_next_connection_gen(void);
+
+/**
  * @brief Kick the shared node-config retry context to drain its pending
  *        list immediately (rather than waiting for the next retry tick).
  *
@@ -120,6 +135,18 @@ void esp_rmaker_core_kick_node_config_retry(void);
  * @return ESP_RMAKER_OK on success, ESP_RMAKER_INVALID_ARG on invalid args, ESP_RMAKER_FAIL otherwise.
  */
 esp_rmaker_error_t esp_rmaker_core_sign_challenge(const uint8_t *challenge, size_t challenge_len, uint8_t **signature, size_t *signature_len);
+
+/* Test functions ***************************************************************/
+
+/**
+ * @brief Run one cloud setup pass, as the cloud setup retry does.
+ */
+esp_rmaker_error_t esp_rmaker_core_test_run_cloud_setup(void);
+
+/**
+ * @brief Cloud info events of the last cloud setup send with no usable reply.
+ */
+uint16_t esp_rmaker_core_test_cloud_info_missing(void);
 
 #ifdef __cplusplus
 }

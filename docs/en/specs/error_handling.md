@@ -36,7 +36,9 @@ Most retry contexts share one backoff shape: an initial delay, doubling per atte
 
 ### Event Publishing Failures
 
-- **Cloud setup** (`from_cloud` subscribe + the `get*` handshake bundle) has its own retry context. A failure keeps the stored cloud information (group info, voice-assistant flags, schedule and trigger versions) and clears the received event flags. Each send discards the partial schedule/trigger version handshake
+- **Cloud setup** (`from_cloud` subscribe + the `get*` handshake bundle) has its own retry context. A failure keeps the stored cloud information (group info, voice-assistant flags, schedule and trigger versions) and clears only the event flags of the events with no reply. Each full send discards the partial schedule/trigger version handshake
+- **Cloud setup resend**: After a full send, the node waits up to 5 s for the replies. It then sends again only the `get*` events that have no usable reply, with the retry backoff, until every event has a reply. A (re)connect sends the full bundle again
+- **Held self publishes**: Until the `getGroupInfo` reply arrives on the current connection, the node holds its own named shadow state reports and timeseries data, and they go out when the reply arrives. A self notification is dropped in this period, except through `esp_rmaker_notify_send_sync`, which waits for the reply within its timeout. Bridge children are not held
 - **Node configuration** (`setNodeConfig`) has its own retry context. Both a publish failure and a cloud error response leave the entry pending so the next retry tick republishes. The stored checksum is only advanced after a clean acknowledgement — and if the configuration changed while the publish was in flight, the acknowledgement is treated as stale and the fresh document is republished
 - **Other Events**: Logged on failure and not retried
 - **Error Responses**: Set events receive `status`/`message` responses from the cloud indicating failure

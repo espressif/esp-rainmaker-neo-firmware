@@ -15,6 +15,11 @@
 #include "esp_rmaker_core.h"
 #include "local_config.h"
 #include "network/cloud/events.h"
+#include "core_internal.h"
+#include "esp_rmaker_mqtt_impl.h"
+#include "esp_rmaker_runtime_gate.h"
+
+#include <string.h>
 
 #define __PENDING(tracker, pos) (((tracker).events_pending & (1 << (pos))) != 0)
 
@@ -101,4 +106,84 @@ void test_cloud_event_trigger_version_reset_drops_stale_details(void)
         .details_pos = RMAKER_CLOUD_EVENT_FLAG_POS_getTriggerDetails,
     };
     __check_reset_drops_stale_details(&h);
+}
+
+#define __SPY_PAYLOAD_SIZE 1024
+static int __spy_publish_count;
+static char __spy_payload[__SPY_PAYLOAD_SIZE];
+
+static osal_err_t __spy_publish(osal_mqtt_event_loop_channel_t *channel, const char *topic, size_t topic_len,
+                                void *data, size_t data_len, osal_mqtt_QoS_t qos, bool retain)
+{
+    (void)channel;
+    (void)topic;
+    (void)topic_len;
+    (void)qos;
+    (void)retain;
+    __spy_publish_count++;
+    __spy_payload[0] = '\0';
+    if (data != NULL && data_len < sizeof(__spy_payload)) {
+        memcpy(__spy_payload, data, data_len);
+        __spy_payload[data_len] = '\0';
+    }
+    return OSAL_ERR_OK;
+}
+
+void test_cloud_setup_resends_only_missing_events(void)
+{
+    esp_rmaker_config_t config = {
+        .enable_time_sync = false,
+    };
+    esp_rmaker_node_t *node = esp_rmaker_node_init(&config, "test_node", "test_type");
+    TEST_ASSERT_NOT_NULL(node);
+    const uint16_t group_bit = 1 << RMAKER_CLOUD_EVENT_FLAG_POS_getGroupInfo;
+    const uint16_t alexa_bit = 1 << RMAKER_CLOUD_EVENT_FLAG_POS_getAlexaEn;
+
+    osal_mqtt_impl_t saved_impl = esp_rmaker_mqtt_impl;
+    esp_rmaker_mqtt_impl.publish = __spy_publish;
+    esp_rmaker_core_subscribed_to_cloud();
+    esp_rmaker_runtime_gate_set_active(true);
+
+    /* A new connection sends the full bundle */
+    esp_rmaker_core_next_connection_gen();
+    __spy_publish_count = 0;
+    esp_rmaker_error_t err_full = esp_rmaker_core_test_run_cloud_setup();
+    uint16_t missing_full = esp_rmaker_core_test_cloud_info_missing();
+    bool full_has_group = strstr(__spy_payload, "getGroupInfo") != NULL;
+    bool full_has_alexa = strstr(__spy_payload, "getAlexaEn") != NULL;
+
+    /* After the getGroupInfo reply, the resend asks only for the rest */
+    esp_rmaker_core_cloud_info_replied(group_bit);
+    __spy_publish_count = 0;
+    __spy_payload[0] = '\0';
+    esp_rmaker_error_t err_resend = esp_rmaker_core_test_run_cloud_setup();
+    int count_resend = __spy_publish_count;
+    uint16_t missing_resend = esp_rmaker_core_test_cloud_info_missing();
+    bool resend_has_group = strstr(__spy_payload, "getGroupInfo") != NULL;
+    bool resend_has_alexa = strstr(__spy_payload, "getAlexaEn") != NULL;
+
+    /* With every reply in, a run sends nothing */
+    esp_rmaker_core_cloud_info_replied(0xFFFF);
+    __spy_publish_count = 0;
+    esp_rmaker_error_t err_done = esp_rmaker_core_test_run_cloud_setup();
+    int count_done = __spy_publish_count;
+
+    /* Clean up before the asserts so that a failure does not leak state into later tests */
+    esp_rmaker_runtime_gate_set_active(false);
+    esp_rmaker_core_unsubscribed_from_cloud();
+    esp_rmaker_mqtt_impl = saved_impl;
+    esp_rmaker_cloud_events_reset_version_progress(&esp_rmaker_topic_ctx_self);
+    esp_rmaker_node_deinit(node);
+
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, err_full);
+    TEST_ASSERT_TRUE(full_has_group);
+    TEST_ASSERT_TRUE(full_has_alexa);
+    TEST_ASSERT_TRUE((missing_full & group_bit) != 0);
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, err_resend);
+    TEST_ASSERT_EQUAL(1, count_resend);
+    TEST_ASSERT_FALSE(resend_has_group);
+    TEST_ASSERT_TRUE(resend_has_alexa);
+    TEST_ASSERT_EQUAL(missing_full & (uint16_t)~group_bit, missing_resend);
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, err_done);
+    TEST_ASSERT_EQUAL(0, count_done);
 }

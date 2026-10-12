@@ -401,6 +401,10 @@ static esp_rmaker_error_t __mqtt_publish_get_request(__shadows_type_t type)
         sub_channel_get = MQTT_CHANNEL_SUB_INDEXED_SHADOW_GET;
         break;
     case __SHADOWS_TYPE_NAMED:
+        if (!esp_rmaker_topic_ctx_group_usable(&esp_rmaker_topic_ctx_self)) {
+            OSAL_LOGW(TAG, "Group info not confirmed yet; not requesting the named shadow");
+            return ESP_RMAKER_INVALID_STATE;
+        }
         topic_fn = __mqtt_topic_params_named_shadow_get;
         sub_channel_get = MQTT_CHANNEL_SUB_NAMED_SHADOW_GET;
         break;

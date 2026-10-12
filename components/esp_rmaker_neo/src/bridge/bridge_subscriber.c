@@ -33,6 +33,7 @@
 #include "network/cloud/manager_internal.h"
 #include "esp_rmaker_mqtt_channels.h"
 
+#include "core_internal.h"
 #include "esp_rmaker_runtime_gate.h"
 #include "esp_rmaker_work_queue.h"
 
@@ -130,6 +131,7 @@ int bridge_internal_parse_child_and_shadow_from_params_topic(const char *topic, 
 
 typedef struct {
     esp_rmaker_network_payload_t *p_payload;
+    uint32_t conn_gen; /**< Connection generation at receive time */
     char thing_name[RMAKER_THING_NAME_BUFFER_SIZE];
 } __from_cloud_task_arg_t;
 
@@ -148,7 +150,8 @@ static void __from_cloud_task(void *arg_in)
         OSAL_LOGW(TAG, "from_cloud: child ctx invalid for %s", arg->thing_name);
     } else {
         /* Per-event handlers branch on ctx for per-child persistence + follow-up publishes */
-        cloud_manager_internal_dispatch_payload(child_ctx, (const char *)arg->p_payload->payload, arg->p_payload->payload_len);
+        cloud_manager_internal_dispatch_payload(child_ctx, arg->conn_gen,
+                                                (const char *)arg->p_payload->payload, arg->p_payload->payload_len);
     }
     esp_rmaker_network_free_payload(arg->p_payload);
     free(arg);
@@ -169,6 +172,7 @@ static void __cb_from_cloud(const char *topic, size_t topic_len, void *payload, 
         free(arg);
         return;
     }
+    arg->conn_gen = esp_rmaker_core_connection_gen();
     arg->p_payload = esp_rmaker_network_make_payload(payload, payload_len);
     if (!arg->p_payload) {
         OSAL_LOGE(TAG, "from_cloud: failed to copy payload for %s", arg->thing_name);
