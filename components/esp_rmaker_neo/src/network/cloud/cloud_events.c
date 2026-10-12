@@ -751,6 +751,12 @@ void esp_rmaker_cloud_event_response_getTriggerDetails(esp_rmaker_cloud_events_t
     p_events_tracker->events_processed |= (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getTriggerDetails);
 }
 
+void esp_rmaker_cloud_events_reset_version_progress(const esp_rmaker_topic_ctx_t *ctx)
+{
+    __reset_progress(ctx, __VERSION_KIND_SCHED);
+    __reset_progress(ctx, __VERSION_KIND_TRIGGER);
+}
+
 esp_rmaker_error_t esp_rmaker_cloud_event_setNodeConfig(esp_rmaker_cloud_event_t *p_event, char *node_config_str, esp_rmaker_cloud_event_set_response_cb_context_t *p_set_response_cb_context)
 {
     p_event->name = "setNodeConfig";

@@ -88,7 +88,6 @@ typedef struct {
 typedef struct {
     uint32_t sub_channel;
     esp_rmaker_cloud_event_builder_t builder;
-    esp_rmaker_cloud_event_version_response_cb_t version_response_cb;
 } esp_rmaker_cloud_version_retry_context_t;
 
 /* Constants **********************************************************************/
@@ -927,27 +926,18 @@ static esp_rmaker_error_t __version_retry_task(void *p_context_arg)
 
     uint32_t sub_channel = p_context->sub_channel;
 
-    esp_rmaker_error_t err = ESP_RMAKER_OK;
     esp_rmaker_cloud_event_t event;
-    esp_rmaker_cloud_events_tracker_t events_tracker = {0};
     if (p_context->builder(&event) != ESP_RMAKER_OK) {
         OSAL_LOGE(TAG, "Failed to get version for channel %" PRIu32, sub_channel);
-        err = ESP_RMAKER_INVALID_ARG;
-        goto __version_retry_task_fail;
+        return ESP_RMAKER_INVALID_ARG;
     }
-    /* Version retry is self-only (see dispatch path). */
-    events_tracker.ctx = &esp_rmaker_topic_ctx_self;
-    err = esp_rmaker_cloud_manager_send(&esp_rmaker_topic_ctx_self, &event, 1, sub_channel);
+    /* Version retry is self-only (see dispatch path). A failed send keeps the stored version. */
+    esp_rmaker_error_t err = esp_rmaker_cloud_manager_send(&esp_rmaker_topic_ctx_self, &event, 1, sub_channel);
     if (err != ESP_RMAKER_OK) {
         OSAL_LOGE(TAG, "Failed to send version for channel %" PRIu32 " with esp_rmaker_error_t: %d", sub_channel, err);
-        err = ESP_RMAKER_FAIL;
-        goto __version_retry_task_fail;
+        return ESP_RMAKER_FAIL;
     }
     return ESP_RMAKER_OK;
-
-__version_retry_task_fail:
-    p_context->version_response_cb(&events_tracker, -1);
-    return err;
 }
 
 /* Public function definitions ****************************************************/
@@ -993,12 +983,10 @@ esp_rmaker_error_t esp_rmaker_cloud_manager_init(void)
     version_retry_contexts.sched = (esp_rmaker_cloud_version_retry_context_t) {
         .sub_channel = MQTT_CHANNEL_SUB_CLOUD_MANAGER_VERSION_SCHEDULE,
         .builder = esp_rmaker_cloud_event_getSchedVer,
-        .version_response_cb = esp_rmaker_cloud_event_response_getSchedVer,
     };
     version_retry_contexts.trigger = (esp_rmaker_cloud_version_retry_context_t) {
         .sub_channel = MQTT_CHANNEL_SUB_CLOUD_MANAGER_VERSION_TRIGGER,
         .builder = esp_rmaker_cloud_event_getTriggerVer,
-        .version_response_cb = esp_rmaker_cloud_event_response_getTriggerVer,
     };
 
     version_retry_manager_contexts.sched = (retry_manager_context_t) {

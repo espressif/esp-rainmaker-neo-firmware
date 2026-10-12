@@ -590,6 +590,8 @@ static void bridge_internal_child_on_connect_task(void *child_arg)
     if (!ctx) {
         return;
     }
+    /* Each connect starts a new version/details handshake */
+    esp_rmaker_cloud_events_reset_version_progress(ctx);
 
     esp_rmaker_cloud_event_t events[3] = {0};
     esp_rmaker_cloud_event_t *p = events;

@@ -36,7 +36,7 @@ Most retry contexts share one backoff shape: an initial delay, doubling per atte
 
 ### Event Publishing Failures
 
-- **Cloud setup** (`from_cloud` subscribe + the `get*` handshake bundle) has its own retry context. If it ultimately cannot run, cloud information is reset to defaults (empty group info, notifications disabled, versions unknown) and the corresponding event flags are cleared
+- **Cloud setup** (`from_cloud` subscribe + the `get*` handshake bundle) has its own retry context. A failure keeps the stored cloud information (group info, voice-assistant flags, schedule and trigger versions) and clears the received event flags. Each send discards the partial schedule/trigger version handshake
 - **Node configuration** (`setNodeConfig`) has its own retry context. Both a publish failure and a cloud error response leave the entry pending so the next retry tick republishes. The stored checksum is only advanced after a clean acknowledgement — and if the configuration changed while the publish was in flight, the acknowledgement is treated as stale and the fresh document is republished
 - **Other Events**: Logged on failure and not retried
 - **Error Responses**: Set events receive `status`/`message` responses from the cloud indicating failure

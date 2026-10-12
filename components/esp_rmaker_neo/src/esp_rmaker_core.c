@@ -1334,20 +1334,13 @@ get_cloud_info_fail:
 
 static void esp_rmaker_cloud_setup_on_failure(void)
 {
-    OSAL_LOGW(TAG, "Cloud setup failed. Setting cloud information to defaults and clearing any flags that were set");
-    /* Set the cloud information to defaults and clear any flags that were set */
-    esp_rmaker_cloud_events_tracker_t tracker = {0};
-    esp_rmaker_cloud_event_response_getGroupInfo(&tracker, "", NULL, 0);
+    OSAL_LOGW(TAG, "Cloud setup failed. Clearing received flags");
+    /* Keep the stored cloud information; only a cloud response changes it */
     esp_rmaker_event_flags_clear_group_info_received();
-    esp_rmaker_cloud_event_response_getAlexaEn(&tracker, false);
     esp_rmaker_event_flags_clear_alexa_enabled_received();
-    esp_rmaker_cloud_event_response_getGVAEn(&tracker, false);
     esp_rmaker_event_flags_clear_gva_enabled_received();
-    esp_rmaker_cloud_event_response_getSTEn(&tracker, false);
     esp_rmaker_event_flags_clear_st_enabled_received();
-    esp_rmaker_cloud_event_response_getSchedVer(&tracker, -1);
     esp_rmaker_event_flags_clear_sched_version_received();
-    esp_rmaker_cloud_event_response_getTriggerVer(&tracker, -1);
     esp_rmaker_event_flags_clear_trigger_version_received();
 }
 
@@ -1363,6 +1356,8 @@ static esp_rmaker_error_t esp_rmaker_cloud_setup_work_fn(void *unused)
         }
     }
 
+    /* Each request starts a new version/details handshake */
+    esp_rmaker_cloud_events_reset_version_progress(&esp_rmaker_topic_ctx_self);
     err = esp_rmaker_get_cloud_info();
     if (err != ESP_RMAKER_OK) {
         OSAL_LOGE(TAG, "Failed to get cloud information");

@@ -216,6 +216,8 @@ int test_rmaker_neo_all_tests_unity(void)
     RUN_TEST(test_cloud_event_timesync_builder_registered);
     RUN_TEST(test_cloud_event_timesync_response_sets_processed_bit);
     RUN_TEST(test_cloud_event_timesync_response_ignores_invalid_time);
+    RUN_TEST(test_cloud_event_sched_version_reset_drops_stale_details);
+    RUN_TEST(test_cloud_event_trigger_version_reset_drops_stale_details);
     RUN_TEST(test_cloud_manager_failed_send_releases_context);
     RUN_TEST(test_cloud_manager_newer_send_supersedes_context);
     RUN_TEST(test_cloud_manager_response_during_failed_send);
@@ -440,6 +442,7 @@ int test_rmaker_neo_all_tests_unity(void)
     RUN_TEST(test_bridge_accessors_child_from_ctx_roundtrip);
     RUN_TEST(test_bridge_accessors_child_from_ctx_after_invalidate);
     RUN_TEST(test_bridge_accessors_version_progress);
+    RUN_TEST(test_bridge_accessors_reset_version_progress);
     RUN_TEST(test_bridge_accessors_find_by_thing_name_and_local_id);
     RUN_TEST(test_bridge_accessors_slot_pool_exhaustion);
     RUN_TEST(test_bridge_accessors_seed_child_arg_validation);

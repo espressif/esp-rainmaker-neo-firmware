@@ -587,6 +587,8 @@ void test_cloud_event_server_config_missing_rmng_base(void);
 void test_cloud_event_server_config_invalid_args(void);
 void test_cloud_event_server_config_deinit_keeps_readers_safe(void);
 void test_cloud_event_server_config_stop_wakes_reader(void);
+void test_cloud_event_sched_version_reset_drops_stale_details(void);
+void test_cloud_event_trigger_version_reset_drops_stale_details(void);
 
 /* Cloud manager inbox */
 void test_cloud_manager_failed_send_releases_context(void);
@@ -884,6 +886,7 @@ void test_bridge_accessors_get_node_id_for_node(void);
 void test_bridge_accessors_child_from_ctx_roundtrip(void);
 void test_bridge_accessors_child_from_ctx_after_invalidate(void);
 void test_bridge_accessors_version_progress(void);
+void test_bridge_accessors_reset_version_progress(void);
 void test_bridge_accessors_find_by_thing_name_and_local_id(void);
 void test_bridge_accessors_slot_pool_exhaustion(void);
 void test_bridge_accessors_seed_child_arg_validation(void);

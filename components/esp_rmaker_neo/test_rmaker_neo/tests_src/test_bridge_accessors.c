@@ -27,6 +27,7 @@
 #include "esp_rmaker_data_model.h"
 #include "bridge/bridge_internal.h"
 #include "network/mqtt_topics.h"
+#include "network/cloud/events.h"
 
 #include "osal_event_loop.h"
 
@@ -232,6 +233,42 @@ void test_bridge_accessors_version_progress(void)
     /* Trigger slot untouched. */
     TEST_ASSERT_FALSE(trig->is_new_version);
     TEST_ASSERT_EQUAL_INT(-1, trig->pending_version);
+
+    __teardown();
+}
+
+static void __dirty_progress(esp_rmaker_bridge_version_progress_t *p, int pending_version)
+{
+    p->is_new_version = true;
+    p->is_new_details = true;
+    p->pending_version = pending_version;
+}
+
+static bool __progress_is_clear(const esp_rmaker_bridge_version_progress_t *p)
+{
+    return !p->is_new_version && !p->is_new_details && p->pending_version == -1;
+}
+
+void test_bridge_accessors_reset_version_progress(void)
+{
+    __setup();
+    esp_rmaker_bridge_child_handle_t a = bridge_internal_test_seed_child("A", "lid_a", "test--A");
+    esp_rmaker_bridge_child_handle_t b = bridge_internal_test_seed_child("B", "lid_b", "test--B");
+    TEST_ASSERT_NOT_NULL(a);
+    TEST_ASSERT_NOT_NULL(b);
+    esp_rmaker_bridge_version_progress_t *a_sched = bridge_internal_child_version_progress(a, BRIDGE_VERSION_KIND_SCHED);
+    esp_rmaker_bridge_version_progress_t *a_trig = bridge_internal_child_version_progress(a, BRIDGE_VERSION_KIND_TRIGGER);
+    esp_rmaker_bridge_version_progress_t *b_sched = bridge_internal_child_version_progress(b, BRIDGE_VERSION_KIND_SCHED);
+    __dirty_progress(a_sched, 6);
+    __dirty_progress(a_trig, 7);
+    __dirty_progress(b_sched, 8);
+
+    esp_rmaker_cloud_events_reset_version_progress(esp_rmaker_node_topic_ctx(bridge_internal_child_node(a)));
+
+    TEST_ASSERT_TRUE(__progress_is_clear(a_sched));
+    TEST_ASSERT_TRUE(__progress_is_clear(a_trig));
+    TEST_ASSERT_TRUE(b_sched->is_new_details);
+    TEST_ASSERT_EQUAL_INT(8, b_sched->pending_version);
 
     __teardown();
 }
