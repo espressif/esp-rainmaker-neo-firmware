@@ -1400,9 +1400,10 @@ class BridgeHostCtrl:
         timeout_ms: int = DEFAULT_ADD_TIMEOUT_MS,
     ) -> BridgeChildHostCtrl | None:
         """
-        Request creation of a bridged child Thing and block until the
-        cloud round-trip completes. Returns the child handle on success,
-        None on timeout / error.
+        Create a bridged child and block until the cloud registers it.
+        Returns the child handle on success, None on timeout / error.
+        A stop error (for example child_suffix_in_use) removes the child.
+        After a timeout the child stays on the device, and the SDK retries.
         """
         cmd = CommandBridgeAddChild(child_suffix, bridge_local_id, timeout_ms)
         # Generous outer timeout so the firmware-side poll runs to completion.
@@ -1426,10 +1427,10 @@ class BridgeHostCtrl:
         timeout_ms: int = 5000,
     ) -> bool:
         """Fire-and-forget add. Returns True once the firmware bridge SDK
-        has accepted the request; the child may still be in PENDING_ADD
+        has accepted the request; the child may not be registered
         until its bridgeAck round-trip completes. Caller must use
         ``list_children`` / ``wait_for_children`` to learn when the
-        child reaches READY and to obtain the handle + thing_name.
+        child reaches REGISTERED and to obtain the handle + thing_name.
         Intended for bulk registration where one ``bridgeAck`` RTT per
         child would dominate setup wall time."""
         cmd = CommandBridgeAddChildNoAck(child_suffix, bridge_local_id)
@@ -1441,7 +1442,7 @@ class BridgeHostCtrl:
         timeout_s: float = 30.0,
         poll_interval_s: float = 0.5,
     ) -> list[BridgeChildHostCtrl]:
-        """Poll ``list_children`` until the count of READY children
+        """Poll ``list_children`` until the count of REGISTERED children
         reaches ``expected_count`` or ``timeout_s`` elapses. Returns
         whatever the last poll saw (may be shorter than ``expected_count``
         if the timeout fires). Pairs with ``add_child_no_ack`` to batch

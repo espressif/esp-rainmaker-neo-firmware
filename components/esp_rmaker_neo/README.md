@@ -34,5 +34,5 @@ lives in [`overrides/`](overrides/README.md); test-only socket fault injection i
 - `CONFIG_ESP_RMAKER_NEO_HOST_CTRL` — drive the SDK over serial
   ([host control](src/host_ctrl/host_ctrl_python/README.md)); selects heap
   monitoring and the virtual scheduler.
-- `CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE` — bridged child devices.
+- `CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE` — bridged child devices; see the child lifecycle in `docs/en/specs/bridge.md`.
 - `CONFIG_ESP_RMAKER_NEO_CONSOLE_ENABLE` — RainMaker Neo serial console commands (default on).

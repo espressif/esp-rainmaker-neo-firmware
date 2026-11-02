@@ -21,6 +21,7 @@
 #include "node_internal.h"
 #include "services/automation.h"
 #include "services/schedules.h"
+#include "timeseries.h"
 
 #include "network/mqtt_topics.h"
 #include "network/mqtt_channels.h"
@@ -29,6 +30,7 @@
 #include "network/cloud/manager.h"
 
 #include "esp_rmaker_common_events.h"
+#include "esp_rmaker_credentials.h"
 #include "esp_rmaker_work_queue.h"
 #include "esp_rmaker_runtime_gate.h"
 #include "osal_event_loop.h"
@@ -41,7 +43,10 @@
 /* Platform */
 #include "osal_log.h"
 #include "osal_mem_alloc.h"
+#include "osal_scheduler.h"
 #include "osal_semaphore.h"
+#include "osal_task.h"
+#include "osal_ticks.h"
 
 #include "sdkconfig.h"
 
@@ -134,6 +139,17 @@ static retry_manager_context_t __cloud_info_retry;
 static esp_rmaker_error_t __cloud_info_retry_work_fn(void *unused);
 
 static void __remove_child_task(void *arg);
+
+/** Set by the last self getGroupInfo reply: the bridge has a primary group */
+static bool __self_has_primary = false;
+
+/** A registration job is in the work queue */
+static bool __register_queued = false;
+
+/** Fires when the backoff delay of the first waiting child ends */
+static osal_scheduler_task_handle_t __register_timer = NULL;
+
+static void __register_work(void *unused);
 
 #if CONFIG_ESP_RMAKER_NEO_HOST_CTRL
 /** Single registered per-child event observer + its private cookie.
@@ -317,7 +333,6 @@ static struct esp_rmaker_bridge_child *__alloc_child_locked(const char *child_su
         memset(c, 0, sizeof(*c));
         return NULL;
     }
-    c->state = RMNG_BRIDGE_CHILD_STATE_PENDING_ADD;
     c->sched_progress.pending_version = -1;
     c->trigger_progress.pending_version = -1;
 
@@ -365,11 +380,47 @@ static void __free_child_locked(struct esp_rmaker_bridge_child *target)
     _esp_rmaker_node_reset(&slot->node);
 }
 
+/* True if the cloud registered the child and the child does not wait for its remove */
+static bool __registered_locked(struct esp_rmaker_bridge_child *c)
+{
+    return __slot_of(c)->in_use && c->cloud_state == ESP_RMAKER_BRIDGE_CHILD_REGISTERED &&
+           c->state == ESP_RMAKER_BRIDGE_CHILD_STATE_ACTIVE;
+}
+
+/* Erases the persisted data of a child that goes away for good, then frees it; returns its node */
+static const esp_rmaker_node_t *__erase_and_free_locked(struct esp_rmaker_bridge_child *c)
+{
+    const esp_rmaker_node_t *node = bridge_internal_child_node(c);
+    /* The in-RAM trigger list goes with the node reset in __free_child_locked */
+    (void)bridge_child_triggers_nvs_erase(c);
+    esp_rmaker_schedule_service_erase_node(node);
+    (void)esp_rmaker_node_clear_stored_values(node);
+    __free_child_locked(c);
+    return node;
+}
+
+static char *__compute_child_thing_name(const char *suffix)
+{
+    char *self = NULL;
+    if (esp_rmaker_credentials_get_thing_name(&self) != ESP_RMAKER_OK || !self) {
+        return NULL;
+    }
+    size_t need = strlen(self) + 2 /* "--" */ + strlen(suffix) + 1;
+    char *out = (char *)OSAL_CALLOC_EXTRAM(need, sizeof(char));
+    if (out) {
+        snprintf(out, need, "%s--%s", self, suffix);
+    }
+    free(self);
+    return out;
+}
+
 /* bridge_to_cloud.c hooks (forward decls; defined in bridge_to_cloud.c) ******/
 
 esp_rmaker_error_t bridge_to_cloud_publish_add_child(struct esp_rmaker_bridge_child *child);
 esp_rmaker_error_t bridge_to_cloud_publish_remove_child(struct esp_rmaker_bridge_child *child);
 esp_rmaker_error_t bridge_to_cloud_init(void);
+void bridge_to_cloud_deinit(void);
+void bridge_handle_ack_failure_add(const char *bridge_local_id, const char *child_suffix, const char *error);
 
 /* bridge_subscriber.c hooks (forward decls) **********************************/
 
@@ -388,19 +439,15 @@ esp_rmaker_error_t bridge_internal_unsubscribe(uint8_t *out_issued)
     return bridge_subscriber_unsubscribe_all(out_issued);
 }
 
-void bridge_internal_for_each_ready_child(bridge_internal_child_visitor_t visitor, void *priv)
+void bridge_internal_for_each_registered_child(bridge_internal_child_visitor_t visitor, void *priv)
 {
     if (!visitor || !__child_pool) {
         return;
     }
     __lock();
     for (size_t i = 0; i < CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN; i++) {
-        struct __bridge_child_slot *s = &__child_pool[i];
-        if (!s->in_use) {
-            continue;
-        }
-        if (s->child.state == RMNG_BRIDGE_CHILD_STATE_READY) {
-            (void)visitor(&s->child, priv);
+        if (__registered_locked(&__child_pool[i].child)) {
+            (void)visitor(&__child_pool[i].child, priv);
         }
     }
     __unlock();
@@ -413,7 +460,7 @@ esp_rmaker_bridge_child_handle_t bridge_internal_find_by_thing_name(const char *
     }
     __lock();
     struct esp_rmaker_bridge_child *c = __find_by_thing_name_locked(thing_name);
-    struct esp_rmaker_bridge_child *hit = (c && c->state == RMNG_BRIDGE_CHILD_STATE_READY) ? c : NULL;
+    struct esp_rmaker_bridge_child *hit = (c && __registered_locked(c)) ? c : NULL;
     __unlock();
     return hit;
 }
@@ -436,7 +483,7 @@ bool bridge_internal_remove_pending_by_local_id(const char *bridge_local_id)
     }
     __lock();
     struct esp_rmaker_bridge_child *c = __find_by_local_id_locked(bridge_local_id);
-    bool pending = c && c->state == RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE;
+    bool pending = c && c->state == ESP_RMAKER_BRIDGE_CHILD_STATE_REMOVING;
     __unlock();
     return pending;
 }
@@ -488,22 +535,64 @@ esp_rmaker_bridge_child_handle_t bridge_internal_child_from_ctx(const esp_rmaker
     return NULL;
 }
 
-void bridge_internal_for_each_ready_node(esp_rmaker_node_visitor_t visitor, void *priv)
+void bridge_internal_for_each_registered_node(esp_rmaker_node_visitor_t visitor, void *priv)
 {
     if (!visitor || !__child_pool) {
         return;
     }
     __lock();
     for (size_t i = 0; i < CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN; i++) {
-        struct __bridge_child_slot *s = &__child_pool[i];
-        if (!s->in_use) {
-            continue;
-        }
-        if (s->child.state == RMNG_BRIDGE_CHILD_STATE_READY) {
-            (void)visitor((esp_rmaker_node_t *)&s->node, priv);
+        if (__registered_locked(&__child_pool[i].child)) {
+            (void)visitor((esp_rmaker_node_t *)&__child_pool[i].node, priv);
         }
     }
     __unlock();
+}
+
+void bridge_internal_for_each_local_node(esp_rmaker_node_visitor_t visitor, void *priv)
+{
+    if (!visitor || !__child_pool) {
+        return;
+    }
+    __lock();
+    for (size_t i = 0; i < CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN; i++) {
+        if (__child_pool[i].in_use) {
+            (void)visitor((esp_rmaker_node_t *)&__child_pool[i].node, priv);
+        }
+    }
+    __unlock();
+}
+
+bool bridge_internal_ctx_registered(const esp_rmaker_topic_ctx_t *ctx)
+{
+    esp_rmaker_bridge_child_handle_t child = bridge_internal_child_from_ctx(ctx);
+    return child && child->cloud_state == ESP_RMAKER_BRIDGE_CHILD_REGISTERED &&
+           child->state == ESP_RMAKER_BRIDGE_CHILD_STATE_ACTIVE;
+}
+
+bool bridge_internal_child_register_stopped(esp_rmaker_bridge_child_handle_t child)
+{
+    if (!child) {
+        return false;
+    }
+    __lock();
+    bool stopped = __slot_of(child)->in_use && child->register_hold == ESP_RMAKER_BRIDGE_REGISTER_HOLD_STOP;
+    __unlock();
+    return stopped;
+}
+
+bool bridge_internal_child_defer_node_config(esp_rmaker_bridge_child_handle_t child)
+{
+    if (!child) {
+        return false;
+    }
+    __lock();
+    bool defer = !__registered_locked(child);
+    if (defer) {
+        child->node_config_wanted = true;
+    }
+    __unlock();
+    return defer;
 }
 
 const char *bridge_internal_child_local_id(esp_rmaker_bridge_child_handle_t child)
@@ -616,6 +705,21 @@ void bridge_internal_test_run_remove_child(const char *bridge_local_id)
     }
 }
 
+void bridge_internal_test_run_register(void)
+{
+    __register_work(NULL);
+}
+
+void bridge_internal_test_end_register_backoff(void)
+{
+    __lock();
+    for (size_t i = 0; __child_pool && i < CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN; i++) {
+        struct esp_rmaker_bridge_child *c = &__child_pool[i].child;
+        c->register_failed_ticks -= osal_ticks_from_ms(c->register_delay_s * 1000);
+    }
+    __unlock();
+}
+
 esp_rmaker_bridge_child_handle_t bridge_internal_test_seed_child(
     const char *child_suffix, const char *bridge_local_id, const char *thing_name)
 {
@@ -640,14 +744,14 @@ esp_rmaker_bridge_child_handle_t bridge_internal_test_seed_child(
         __unlock();
         return NULL;
     }
-    /* Promote straight to READY; the public path waits for bridgeAck. */
+    /* Promote straight to REGISTERED; the public path waits for bridgeAck. */
     c->thing_name = OSAL_STRDUP_EXTRAM(thing_name);
     if (!c->thing_name) {
         __free_child_locked(c);
         __unlock();
         return NULL;
     }
-    c->state = RMNG_BRIDGE_CHILD_STATE_READY;
+    c->cloud_state = ESP_RMAKER_BRIDGE_CHILD_REGISTERED;
     __unlock();
     return c;
 }
@@ -724,8 +828,7 @@ static esp_rmaker_error_t __cloud_info_retry_work_fn(void *unused)
     for (size_t i = 0; i < CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN; i++) {
         struct __bridge_child_slot *s = &__child_pool[i];
         __lock();
-        bool due = s->in_use && s->child.state == RMNG_BRIDGE_CHILD_STATE_READY &&
-                   s->child.devices_committed && s->child.cloud_info_missing != 0;
+        bool due = __registered_locked(&s->child) && s->child.devices_committed && s->child.cloud_info_missing != 0;
         __unlock();
         if (due) {
             __send_child_cloud_info(&s->child);
@@ -821,7 +924,7 @@ static void __bridge_on_mqtt_state(void *unused_arg, osal_event_base_t base, int
         return;
     }
     __has_disconnected = false;
-    bridge_internal_for_each_ready_child(__on_connect_visitor, NULL);
+    bridge_internal_for_each_registered_child(__on_connect_visitor, NULL);
 }
 
 /* Bridge response handlers (called from bridge_events.c) ********************/
@@ -857,28 +960,237 @@ static void __post_failed(int32_t event_id, const char *child_suffix, const char
     __post_event(event_id, &event, sizeof(event));
 }
 
-/* Called from bridge_events.c when a successful bridgeAck arrives with a
- * child_thing_name. Promotes the matching PENDING_ADD entry to READY and
- * fires RMAKER_EVENT_BRIDGE_CHILD_ADDED. */
-void bridge_handle_ack_success_add(const char *child_thing_name);
-void bridge_handle_ack_success_add(const char *child_thing_name)
+/* Sends the removeChild that remove_child deferred; on failure the child stays registered. */
+static bool __publish_deferred_remove(struct esp_rmaker_bridge_child *c)
 {
-    if (!child_thing_name) {
+    esp_rmaker_error_t err = bridge_to_cloud_publish_remove_child(c);
+    if (err == ESP_RMAKER_OK) {
+        return true;
+    }
+    OSAL_LOGW(TAG, "Deferred removeChild publish failed: %d", (int)err);
+    char local_id[RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE];
+    __lock();
+    c->state = ESP_RMAKER_BRIDGE_CHILD_STATE_ACTIVE;
+    __event_str(local_id, sizeof(local_id), c->bridge_local_id);
+    __unlock();
+    __post_failed(RMAKER_EVENT_BRIDGE_CHILD_REMOVE_FAILED, NULL, local_id, "publish failed");
+    return false;
+}
+
+/* Registration ***************************************************************/
+
+/* Queues one registration job; a job already in the queue covers this request too */
+static void __register_kick(void)
+{
+    if (!__initialized || __atomic_exchange_n(&__register_queued, true, __ATOMIC_ACQ_REL)) {
+        return;
+    }
+    if (esp_rmaker_work_queue_add_task(__register_work, NULL) != ESP_RMAKER_OK) {
+        __atomic_store_n(&__register_queued, false, __ATOMIC_RELEASE);
+    }
+}
+
+static void __register_timer_cb(void *unused)
+{
+    (void)unused;
+    __register_kick();
+}
+
+/* The bridgeAck needs the from_cloud subscription, and the cloud rejects addChild while the bridge has no group */
+static bool __register_gate_open(void)
+{
+    return __atomic_load_n(&__self_has_primary, __ATOMIC_ACQUIRE) && esp_rmaker_cloud_manager_is_listening() &&
+           esp_rmaker_topic_ctx_group_usable(&esp_rmaker_topic_ctx_self);
+}
+
+/* True if the child can send addChild now; else sets *wait_ms when its backoff delay ends later */
+static bool __register_ready_locked(struct esp_rmaker_bridge_child *c, osal_tick_type_t now, uint32_t *wait_ms)
+{
+    if (!__slot_of(c)->in_use || c->cloud_state != ESP_RMAKER_BRIDGE_CHILD_UNREGISTERED ||
+            c->state != ESP_RMAKER_BRIDGE_CHILD_STATE_ACTIVE ||
+            c->register_hold != ESP_RMAKER_BRIDGE_REGISTER_HOLD_NONE) {
+        return false;
+    }
+    uint32_t delay_ms = c->register_delay_s * 1000;
+    osal_tick_type_t gone = now - c->register_failed_ticks;
+    if (gone >= osal_ticks_from_ms(delay_ms)) {
+        return true;
+    }
+    uint32_t gone_ms = osal_ms_from_ticks(gone);
+    *wait_ms = delay_ms > gone_ms ? delay_ms - gone_ms : 1;
+    return false;
+}
+
+/* Sets the next step of a child after a failed addChild, by the error */
+static void __register_failed_locked(struct esp_rmaker_bridge_child *c, const char *error)
+{
+    c->cloud_state = ESP_RMAKER_BRIDGE_CHILD_UNREGISTERED;
+    if (strcmp(error, "bridge_not_associated") == 0) {
+        c->register_hold = ESP_RMAKER_BRIDGE_REGISTER_HOLD_GROUP;
+        c->register_delay_s = 0;
+    } else if (strcmp(error, "child_suffix_in_use") == 0 || strcmp(error, "invalid_suffix") == 0 ||
+               strcmp(error, "missing_child_local_id") == 0 || strcmp(error, "child_node_id mismatch") == 0) {
+        c->register_hold = ESP_RMAKER_BRIDGE_REGISTER_HOLD_STOP;
+        c->register_delay_s = 0;
+    } else {
+        uint32_t delay_s = c->register_delay_s ? c->register_delay_s * 2 : CONFIG_ESP_RMAKER_NEO_BRIDGE_REGISTER_RETRY_MIN_S;
+        c->register_delay_s = delay_s < CONFIG_ESP_RMAKER_NEO_BRIDGE_REGISTER_RETRY_MAX_S ?
+                              delay_s : CONFIG_ESP_RMAKER_NEO_BRIDGE_REGISTER_RETRY_MAX_S;
+        c->register_failed_ticks = osal_task_get_tick_count();
+    }
+}
+
+/* Arms the timer for the first child whose backoff delay ends */
+static void __register_timer_arm(void)
+{
+    osal_tick_type_t now = osal_task_get_tick_count();
+    uint32_t first_ms = UINT32_MAX;
+    __lock();
+    for (size_t i = 0; i < CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN; i++) {
+        uint32_t wait_ms = UINT32_MAX;
+        (void)__register_ready_locked(&__child_pool[i].child, now, &wait_ms);
+        first_ms = wait_ms < first_ms ? wait_ms : first_ms;
+    }
+    __unlock();
+    if (first_ms == UINT32_MAX) {
+        return;
+    }
+    osal_err_t err = __register_timer ? osal_scheduler_reset_timer(__register_timer, first_ms) :
+                     osal_scheduler_schedule_task(&__register_timer, first_ms, __register_timer_cb, NULL);
+    if (err != OSAL_ERR_OK) {
+        OSAL_LOGW(TAG, "Registration retry timer not armed: %d", (int)err);
+    }
+}
+
+static void __register_publish(struct esp_rmaker_bridge_child *c)
+{
+    esp_rmaker_error_t err = bridge_to_cloud_publish_add_child(c);
+    if (err == ESP_RMAKER_OK) {
+        return;
+    }
+    OSAL_LOGW(TAG, "addChild publish failed: %d", (int)err);
+    char local_id[RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE];
+    char suffix[RMAKER_BRIDGE_CHILD_SUFFIX_BUF_SIZE];
+    __lock();
+    __event_str(local_id, sizeof(local_id), c->bridge_local_id);
+    __event_str(suffix, sizeof(suffix), c->child_suffix);
+    __unlock();
+    bridge_handle_ack_failure_add(local_id, suffix, "publish failed");
+}
+
+/* Sends addChild for each child that can register, up to the in-flight cap */
+static void __register_work(void *unused)
+{
+    (void)unused;
+    __atomic_store_n(&__register_queued, false, __ATOMIC_RELEASE);
+    if (!__initialized || !esp_rmaker_should_do_work() || !__register_gate_open()) {
+        return;
+    }
+    struct esp_rmaker_bridge_child *picked[CONFIG_ESP_RMAKER_NEO_BRIDGE_REGISTER_MAX_IN_FLIGHT];
+    size_t n_picked = 0;
+    size_t in_flight = 0;
+    osal_tick_type_t now = osal_task_get_tick_count();
+    __lock();
+    for (size_t i = 0; i < CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN; i++) {
+        if (__child_pool[i].in_use && __child_pool[i].child.cloud_state == ESP_RMAKER_BRIDGE_CHILD_REGISTERING) {
+            in_flight++;
+        }
+    }
+    for (size_t i = 0; i < CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN &&
+            in_flight + n_picked < CONFIG_ESP_RMAKER_NEO_BRIDGE_REGISTER_MAX_IN_FLIGHT; i++) {
+        struct esp_rmaker_bridge_child *c = &__child_pool[i].child;
+        uint32_t wait_ms;
+        if (__register_ready_locked(c, now, &wait_ms)) {
+            c->cloud_state = ESP_RMAKER_BRIDGE_CHILD_REGISTERING;
+            picked[n_picked++] = c;
+        }
+    }
+    __unlock();
+    for (size_t i = 0; i < n_picked; i++) {
+        __register_publish(picked[i]);
+    }
+    __register_timer_arm();
+}
+
+void bridge_internal_self_group_updated(bool has_primary)
+{
+    __atomic_store_n(&__self_has_primary, has_primary, __ATOMIC_RELEASE);
+    if (!has_primary || !__initialized) {
+        return;
+    }
+    /* A new connection or group ends the waits and the backoff delays */
+    __lock();
+    for (size_t i = 0; i < CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN; i++) {
+        struct esp_rmaker_bridge_child *c = &__child_pool[i].child;
+        if (c->register_hold == ESP_RMAKER_BRIDGE_REGISTER_HOLD_GROUP) {
+            c->register_hold = ESP_RMAKER_BRIDGE_REGISTER_HOLD_NONE;
+        }
+        c->register_delay_s = 0;
+    }
+    __unlock();
+    __register_kick();
+}
+
+/* Publishes what waited for the registration: node config, online and the cloud-info bundle */
+static void __publish_registered(struct esp_rmaker_bridge_child *c, bool committed, bool node_config)
+{
+    const esp_rmaker_node_t *node = bridge_internal_child_node(c);
+    if (node_config && node_config_pending_add(node) == ESP_RMAKER_OK) {
+        esp_rmaker_core_kick_node_config_retry();
+    }
+    /* Send the timeseries data that waited for the registration */
+    timeseries_kick();
+    if (committed) {
+        (void)__on_connect_visitor(c, NULL);
+    } else if (esp_rmaker_node_is_online(node) && esp_rmaker_state_mark_for_update_online_for_node(node, true) == ESP_RMAKER_OK) {
+        bridge_internal_dispatch_child_event(c, BRIDGE_CHILD_EVENT_ONLINE);
+    }
+}
+
+/* Called from bridge_events.c when a successful bridgeAck arrives for an addChild.
+ * Sets the child REGISTERED and fires RMAKER_EVENT_BRIDGE_CHILD_ADDED. */
+void bridge_handle_ack_success_add(const char *bridge_local_id, const char *child_suffix, const char *child_thing_name);
+void bridge_handle_ack_success_add(const char *bridge_local_id, const char *child_suffix, const char *child_thing_name)
+{
+    if (!bridge_local_id || !child_thing_name) {
         return;
     }
     __lock();
-    struct esp_rmaker_bridge_child *c = __find_by_thing_name_locked(child_thing_name);
-    if (!c || c->state != RMNG_BRIDGE_CHILD_STATE_PENDING_ADD) {
-        /* With request_id correlation the dispatcher only calls this on
-         * a known-add ack, so reaching here means the slot vanished or
-         * changed state between publish and ack (true race). Not warn-
-         * worthy. */
-        OSAL_LOGD(TAG, "bridgeAck add: no pending child for thing_name=%s", child_thing_name);
+    struct esp_rmaker_bridge_child *c = __find_by_local_id_locked(bridge_local_id);
+    if (!c || c->cloud_state != ESP_RMAKER_BRIDGE_CHILD_REGISTERING) {
+        /* The slot vanished or changed state between publish and ack */
+        OSAL_LOGD(TAG, "bridgeAck add: no registering child for local_id=%s", bridge_local_id);
         __unlock();
         return;
     }
-    c->state = RMNG_BRIDGE_CHILD_STATE_READY;
-    OSAL_LOGI(TAG, "success_add: promoted to READY thing=%s", child_thing_name);
+    if (!c->thing_name || strcmp(c->thing_name, child_thing_name) != 0) {
+        OSAL_LOGE(TAG, "bridgeAck add: cloud thing=%s, local thing=%s", child_thing_name, c->thing_name ? c->thing_name : "");
+        __unlock();
+        bridge_handle_ack_failure_add(bridge_local_id, child_suffix, "child_node_id mismatch");
+        return;
+    }
+    c->cloud_state = ESP_RMAKER_BRIDGE_CHILD_REGISTERED;
+    c->register_delay_s = 0;
+    bool removing = c->state == ESP_RMAKER_BRIDGE_CHILD_STATE_REMOVING;
+    __unlock();
+    /* The ack frees one in-flight place */
+    __register_kick();
+    if (removing) {
+        OSAL_LOGI(TAG, "success_add: removal requested during add; removing thing=%s", child_thing_name);
+        if (__publish_deferred_remove(c)) {
+            return;
+        }
+    }
+
+    __lock();
+    if (!__registered_locked(c)) {
+        __unlock();
+        return;
+    }
+    bool committed = c->devices_committed;
+    bool node_config = committed || c->node_config_wanted;
+    c->node_config_wanted = false;
+    OSAL_LOGI(TAG, "success_add: registered thing=%s", child_thing_name);
 
     esp_rmaker_event_bridge_child_added_t event = { .child = c };
     __event_str(event.child_thing_name, sizeof(event.child_thing_name), c->thing_name);
@@ -887,37 +1199,48 @@ void bridge_handle_ack_success_add(const char *child_thing_name)
 
     __post_event(RMAKER_EVENT_BRIDGE_CHILD_ADDED, &event, sizeof(event));
 
-    /* The bridge filter (rule-A from_cloud + rule-B params) is a
-     * wildcard subscribed once at bridge init; once a child reaches
-     * READY its inbound delivery is already armed. Notify any
-     * registered observer so wait_on_state_started_listening unblocks. */
+    /* The bridge filters are wildcards subscribed once at bridge init, so inbound delivery is already armed */
     bridge_internal_dispatch_child_event(c, BRIDGE_CHILD_EVENT_STATE_STARTED_LISTENING);
+    __publish_registered(c, committed, node_config);
 }
 
-/* Called from bridge_events.c when a non-success bridgeAck is correlated
- * to an add request. Rolls back the optimistically-staged slot and fires
- * RMAKER_EVENT_BRIDGE_CHILD_ADD_FAILED. Mirrors the
- * bridge_handle_ack_success_add -> RMAKER_EVENT_BRIDGE_CHILD_ADDED
- * pattern so all bridge-child outcome events post from one place. */
-void bridge_handle_ack_failure_add(const char *bridge_local_id, const char *child_suffix, const char *error);
+/* Called from bridge_events.c when a non-success bridgeAck, an ack timeout or a failed publish
+ * ends an addChild. The child stays; RMAKER_EVENT_BRIDGE_CHILD_ADD_FAILED reports the attempt. */
 void bridge_handle_ack_failure_add(const char *bridge_local_id, const char *child_suffix, const char *error)
 {
     if (!bridge_local_id) {
         return;
     }
+    const char *err_str = error ? error : "";
+    bool removed = false;
+    bool failed = false;
+    const esp_rmaker_node_t *gone_node = NULL;
     __lock();
     struct esp_rmaker_bridge_child *c = __find_by_local_id_locked(bridge_local_id);
-    if (c && c->state == RMNG_BRIDGE_CHILD_STATE_PENDING_ADD) {
-        (void)bridge_child_triggers_nvs_erase(c);
-        esp_rmaker_schedule_service_erase_node(bridge_internal_child_node(c));
-        __free_child_locked(c);
+    if (c && c->cloud_state == ESP_RMAKER_BRIDGE_CHILD_REGISTERING) {
+        removed = c->state == ESP_RMAKER_BRIDGE_CHILD_STATE_REMOVING;
+        failed = !removed;
+        if (removed) {
+            gone_node = __erase_and_free_locked(c);
+        } else {
+            __register_failed_locked(c, err_str);
+        }
     } else if (c) {
-        OSAL_LOGD(TAG, "addChild failure ack for child not in PENDING_ADD (state=%d local_id=%s); slot kept",
-                  (int)c->state, bridge_local_id);
+        OSAL_LOGD(TAG, "addChild failure for child not registering (state=%d local_id=%s)",
+                  (int)c->cloud_state, bridge_local_id);
     }
     __unlock();
 
-    __post_failed(RMAKER_EVENT_BRIDGE_CHILD_ADD_FAILED, child_suffix, bridge_local_id, error);
+    if (gone_node) {
+        node_config_pending_remove(gone_node);
+    }
+    if (removed) {
+        /* The app already asked to remove this child, so report the removal and not the add failure. */
+        __post_removed(NULL, bridge_local_id);
+    } else if (failed) {
+        __post_failed(RMAKER_EVENT_BRIDGE_CHILD_ADD_FAILED, child_suffix, bridge_local_id, err_str);
+    }
+    __register_kick();
 }
 
 /* Called from bridge_events.c when a non-success bridgeAck is correlated
@@ -953,30 +1276,11 @@ void bridge_handle_ack_success_remove_by_local_id(const char *bridge_local_id)
     char local_id[RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE];
     __event_str(thing_name, sizeof(thing_name), c->thing_name);
     __event_str(local_id, sizeof(local_id), c->bridge_local_id);
-    /* Drop the node from the node-config pending list before
-     * invalidating - the pending list holds the same node pointer, and
-     * the drain otherwise would race against ``valid`` flipping
-     * false. Safe to call outside the bridge mutex; the pending
-     * module has its own. */
-    const esp_rmaker_node_t *gone_node = bridge_internal_child_node(c);
-    /* Erase the child's persisted trigger details while the handle is
-     * still valid. The in-RAM trigger list is freed by __free_child_locked
-     * -> _esp_rmaker_node_reset -> esp_rmaker_automation_drop_node. */
-    (void)bridge_child_triggers_nvs_erase(c);
-    /* Same for the child's persisted schedules - a real cloud-confirmed
-     * remove must erase the NVS rows too, otherwise they'd orphan-park
-     * forever on the next boot with no child to bind to.
-     */
-    esp_rmaker_schedule_service_erase_node(bridge_internal_child_node(c));
-    /* Erase the persisted param values of the child devices. */
-    (void)esp_rmaker_node_clear_stored_values(gone_node);
-    /* Invalidate the slot. Downstream state ctx + timeseries entries
-     * still hold a pointer to this slot's topic ctx but will reap
-     * themselves on the next publish cycle when they see ``valid`` go
-     * false - no explicit purge step required here. */
-    __free_child_locked(c);
+    /* Downstream state ctx + timeseries entries reap themselves when they see ``valid`` go false */
+    const esp_rmaker_node_t *gone_node = __erase_and_free_locked(c);
     __unlock();
 
+    /* The pending list holds the same node pointer; it has its own mutex */
     node_config_pending_remove(gone_node);
 
     __post_removed(thing_name, local_id);
@@ -1082,6 +1386,12 @@ esp_rmaker_error_t bridge_internal_deinit(void)
         return ESP_RMAKER_OK;
     }
     retry_manager_stop_context(&__cloud_info_retry);
+    if (__register_timer) {
+        (void)osal_scheduler_cancel_task(&__register_timer);
+    }
+    __atomic_store_n(&__self_has_primary, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&__register_queued, false, __ATOMIC_RELEASE);
+    bridge_to_cloud_deinit();
     /* Free all live child slots first. The mutex is still alive at this
      * point so the existing free path is safe. */
     __lock();
@@ -1115,73 +1425,122 @@ esp_rmaker_error_t bridge_internal_deinit(void)
     return ESP_RMAKER_OK;
 }
 
-esp_rmaker_error_t esp_rmaker_bridge_add_child(const char *child_suffix, const char *bridge_local_id)
+esp_rmaker_error_t esp_rmaker_bridge_child_create(const char *child_suffix, const char *bridge_local_id,
+        esp_rmaker_bridge_child_handle_t *out_child)
 {
     if (!__initialized) {
         return ESP_RMAKER_INVALID_STATE;
     }
     if (!bridge_internal_valid_suffix(child_suffix) || bridge_local_id == NULL || bridge_local_id[0] == '\0' ||
-            strlen(bridge_local_id) > RMAKER_BRIDGE_LOCAL_ID_LEN_MAX) {
+            strlen(bridge_local_id) > RMAKER_BRIDGE_LOCAL_ID_LEN_MAX || !out_child) {
         return ESP_RMAKER_INVALID_ARG;
+    }
+    char *thing_name = __compute_child_thing_name(child_suffix);
+    if (!thing_name) {
+        OSAL_LOGE(TAG, "create: bridge thing name not known");
+        return ESP_RMAKER_INVALID_STATE;
     }
 
     __lock();
     struct esp_rmaker_bridge_child *known = __find_by_local_id_locked(bridge_local_id);
-    if (known && known->state == RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE) {
+    if (known) {
+        bool waits_remove = known->state == ESP_RMAKER_BRIDGE_CHILD_STATE_REMOVING;
+        /* A known child that stopped after a registration error starts to register again */
+        bool restart = !waits_remove && known->register_hold == ESP_RMAKER_BRIDGE_REGISTER_HOLD_STOP;
+        if (restart) {
+            known->register_hold = ESP_RMAKER_BRIDGE_REGISTER_HOLD_NONE;
+        }
         __unlock();
-        OSAL_LOGW(TAG, "add_child: bridge_local_id waits for its remove; add again after REMOVED");
-        return ESP_RMAKER_INVALID_STATE;
+        free(thing_name);
+        if (waits_remove) {
+            OSAL_LOGW(TAG, "create: bridge_local_id waits for its remove; create again after REMOVED");
+            return ESP_RMAKER_INVALID_STATE;
+        }
+        if (restart) {
+            __register_kick();
+        }
+        *out_child = known;
+        return ESP_RMAKER_ALREADY_EXISTS;
     }
-    if (known != NULL) {
-        /* Already known locally - caller should subscribe to the event
-         * loop to learn about the existing child rather than calling
-         * again. Treat as a no-op success. */
+    if (__find_by_thing_name_locked(thing_name)) {
         __unlock();
-        OSAL_LOGI(TAG, "add_child: bridge_local_id already known; ignoring");
-        return ESP_RMAKER_OK;
+        OSAL_LOGE(TAG, "create: another child has the suffix '%s'", child_suffix);
+        free(thing_name);
+        return ESP_RMAKER_INVALID_ARG;
     }
     struct esp_rmaker_bridge_child *c = __alloc_child_locked(child_suffix, bridge_local_id);
     if (!c) {
         __unlock();
+        free(thing_name);
         return ESP_RMAKER_NO_MEM;
     }
+    c->thing_name = thing_name;
     __unlock();
 
-    esp_rmaker_error_t err = bridge_to_cloud_publish_add_child(c);
-    if (err != ESP_RMAKER_OK) {
-        __lock();
-        __free_child_locked(c);
-        __unlock();
-        return err;
-    }
-
-    /* Drain any schedule handles parked by the schedule service's on_start
-     * for this child's local_id. Mandatory for restart-without-reset to
-     * actually replay child schedules from NVS. */
+    /* Child schedules from NVS run with no cloud */
     esp_rmaker_schedule_service_on_child_added(c);
+    __register_kick();
+    *out_child = c;
     return ESP_RMAKER_OK;
 }
 
-/* Sets a PENDING_REMOVE child back to READY, so that the app can remove it again */
+esp_rmaker_error_t esp_rmaker_bridge_add_child(const char *child_suffix, const char *bridge_local_id)
+{
+    esp_rmaker_bridge_child_handle_t child = NULL;
+    esp_rmaker_error_t err = esp_rmaker_bridge_child_create(child_suffix, bridge_local_id, &child);
+    if (err == ESP_RMAKER_ALREADY_EXISTS) {
+        OSAL_LOGI(TAG, "add_child: bridge_local_id already known; ignoring");
+        return ESP_RMAKER_OK;
+    }
+    return err;
+}
+
+esp_rmaker_bridge_child_handle_t esp_rmaker_bridge_child_find(const char *bridge_local_id)
+{
+    return __initialized ? bridge_internal_find_by_local_id(bridge_local_id) : NULL;
+}
+
+esp_rmaker_bridge_child_cloud_state_t esp_rmaker_bridge_child_get_cloud_state(esp_rmaker_bridge_child_handle_t child)
+{
+    if (!__initialized || !child) {
+        return ESP_RMAKER_BRIDGE_CHILD_UNREGISTERED;
+    }
+    __lock();
+    esp_rmaker_bridge_child_cloud_state_t state = __slot_of(child)->in_use ? child->cloud_state :
+            ESP_RMAKER_BRIDGE_CHILD_UNREGISTERED;
+    __unlock();
+    return state;
+}
+
+/* Lets the app remove a child again after a failed removeChild publish */
 static void __remove_child_undo(const char *local_id)
 {
     __lock();
     struct esp_rmaker_bridge_child *c = __find_by_local_id_locked(local_id);
-    if (c && c->state == RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE) {
-        c->state = RMNG_BRIDGE_CHILD_STATE_READY;
+    if (c) {
+        c->state = ESP_RMAKER_BRIDGE_CHILD_STATE_ACTIVE;
     }
     __unlock();
 }
 
-/* Frees the slot on the work queue, where child replies and READY promotions also run */
+/* Runs on the work queue, where child replies and registrations also run.
+ * A registered child gets removeChild; any other child is freed locally. */
 static void __remove_child_task(void *arg)
 {
     char *local_id = arg;
+    const esp_rmaker_node_t *gone_node = NULL;
     __lock();
     struct esp_rmaker_bridge_child *c = __initialized ? __find_by_local_id_locked(local_id) : NULL;
-    bool pending = c && c->state == RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE;
+    bool pending = c && c->state == ESP_RMAKER_BRIDGE_CHILD_STATE_REMOVING;
+    bool registered = pending && c->cloud_state == ESP_RMAKER_BRIDGE_CHILD_REGISTERED;
+    if (pending && !registered) {
+        gone_node = __erase_and_free_locked(c);
+    }
     __unlock();
-    if (pending) {
+    if (gone_node) {
+        node_config_pending_remove(gone_node);
+        __post_removed(NULL, local_id);
+    } else if (registered) {
         esp_rmaker_error_t err = esp_rmaker_should_do_work() ? bridge_to_cloud_publish_remove_child(c) : ESP_RMAKER_INVALID_STATE;
         if (err != ESP_RMAKER_OK) {
             OSAL_LOGE(TAG, "remove_child: removeChild publish failed: %d", err);
@@ -1190,6 +1549,35 @@ static void __remove_child_task(void *arg)
         }
     }
     free(local_id);
+}
+
+/* Marks the child for removal; sets *queue when the caller must queue the remove after the unlock. */
+static esp_rmaker_error_t __request_remove_locked(struct esp_rmaker_bridge_child *child, bool *queue)
+{
+    *queue = false;
+    if (!__slot_of(child)->in_use || child->state == ESP_RMAKER_BRIDGE_CHILD_STATE_REMOVING) {
+        return ESP_RMAKER_INVALID_STATE;
+    }
+    child->state = ESP_RMAKER_BRIDGE_CHILD_STATE_REMOVING;
+    /* While REGISTERING, the add ack decides: success publishes the remove, failure frees the child. */
+    *queue = child->cloud_state != ESP_RMAKER_BRIDGE_CHILD_REGISTERING;
+    return ESP_RMAKER_OK;
+}
+
+/* Queues the remove of a child that waits for it; on failure the child stays */
+static esp_rmaker_error_t __queue_remove(const char *local_id)
+{
+    char *arg = OSAL_STRDUP_EXTRAM(local_id);
+    if (!arg) {
+        __remove_child_undo(local_id);
+        return ESP_RMAKER_NO_MEM;
+    }
+    if (esp_rmaker_work_queue_add_task(__remove_child_task, arg) != ESP_RMAKER_OK) {
+        __remove_child_undo(local_id);
+        free(arg);
+        return ESP_RMAKER_FAIL;
+    }
+    return ESP_RMAKER_OK;
 }
 
 esp_rmaker_error_t esp_rmaker_bridge_remove_child(esp_rmaker_bridge_child_handle_t child)
@@ -1201,26 +1589,37 @@ esp_rmaker_error_t esp_rmaker_bridge_remove_child(esp_rmaker_bridge_child_handle
         return ESP_RMAKER_INVALID_ARG;
     }
 
+    bool queue;
+    char local_id[RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE];
     __lock();
-    if (child->state != RMNG_BRIDGE_CHILD_STATE_READY) {
-        __unlock();
-        return ESP_RMAKER_INVALID_STATE;
-    }
-    char *local_id = child->bridge_local_id ? OSAL_STRDUP_EXTRAM(child->bridge_local_id) : NULL;
-    if (local_id) {
-        child->state = RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE;
+    esp_rmaker_error_t err = __request_remove_locked(child, &queue);
+    if (queue) {
+        __event_str(local_id, sizeof(local_id), child->bridge_local_id);
     }
     __unlock();
-    if (!local_id) {
-        return ESP_RMAKER_NO_MEM;
+
+    return queue ? __queue_remove(local_id) : err;
+}
+
+esp_rmaker_error_t esp_rmaker_bridge_remove_child_by_local_id(const char *bridge_local_id)
+{
+    if (!__initialized) {
+        return ESP_RMAKER_INVALID_STATE;
+    }
+    if (!bridge_local_id) {
+        return ESP_RMAKER_INVALID_ARG;
     }
 
-    if (esp_rmaker_work_queue_add_task(__remove_child_task, local_id) != ESP_RMAKER_OK) {
-        __remove_child_undo(local_id);
-        free(local_id);
-        return ESP_RMAKER_FAIL;
+    bool queue = false;
+    esp_rmaker_error_t err = ESP_RMAKER_NOT_FOUND;
+    __lock();
+    struct esp_rmaker_bridge_child *c = __find_by_local_id_locked(bridge_local_id);
+    if (c) {
+        err = __request_remove_locked(c, &queue);
     }
-    return ESP_RMAKER_OK;
+    __unlock();
+
+    return queue ? __queue_remove(bridge_local_id) : err;
 }
 
 esp_rmaker_error_t esp_rmaker_bridge_child_mark_online(esp_rmaker_bridge_child_handle_t child, bool online)
@@ -1233,18 +1632,20 @@ esp_rmaker_error_t esp_rmaker_bridge_child_mark_online(esp_rmaker_bridge_child_h
     }
 
     __lock();
-    if (child->state != RMNG_BRIDGE_CHILD_STATE_READY) {
+    if (!__slot_of(child)->in_use) {
         __unlock();
         return ESP_RMAKER_INVALID_STATE;
     }
-    /* Pass the slot's stable node pointer; downstream layers
-     * key off this pointer (and its validity flag) for the slot's
-     * entire lifetime. */
+    /* Downstream layers key off the slot's stable node pointer and its validity flag */
     const esp_rmaker_node_t *node = (const esp_rmaker_node_t *)&__slot_of(child)->node;
+    /* Set under the lock, so that a registration publishes this value or this call does */
+    esp_rmaker_node_set_online_for_node(node, online);
+    bool registered = __registered_locked(child);
     __unlock();
 
-    /* Reachability is the per-node online flag. */
-    esp_rmaker_node_set_online_for_node(node, online);
+    if (!registered) {
+        return ESP_RMAKER_OK;
+    }
 
     /* Routes through the standard state-report pipeline; emitted as a
      * top-level "online": <bool> on both the named and indexed shadows
@@ -1302,7 +1703,7 @@ esp_rmaker_error_t esp_rmaker_bridge_child_commit_devices(esp_rmaker_bridge_chil
         return ESP_RMAKER_INVALID_ARG;
     }
     __lock();
-    if (child->state != RMNG_BRIDGE_CHILD_STATE_READY) {
+    if (!__slot_of(child)->in_use) {
         __unlock();
         return ESP_RMAKER_INVALID_STATE;
     }
@@ -1317,10 +1718,13 @@ esp_rmaker_error_t esp_rmaker_bridge_child_commit_devices(esp_rmaker_bridge_chil
      * publishes deltas and any param added against a never-reported
      * device stays invisible to the cloud. */
     child->group_setup_done = false;
+    bool registered = __registered_locked(child);
     const esp_rmaker_node_t *node = bridge_internal_child_node(child);
     __unlock();
-    if (!node) {
-        return ESP_RMAKER_INVALID_ARG;
+    if (!registered) {
+        /* Trigger paths need the devices; the registration publishes the node config and the cloud info */
+        (void)esp_rmaker_automation_service_reload_for_node(node);
+        return ESP_RMAKER_OK;
     }
     /* (Re-)insert into the pending list. If the node is already pending,
      * the add clears the inflight flag, so a republish on the next

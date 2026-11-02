@@ -544,6 +544,12 @@ esp_rmaker_error_t esp_rmaker_report_node_config(void)
 #ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
 esp_rmaker_error_t esp_rmaker_report_node_config_for_child(esp_rmaker_bridge_child_handle_t child)
 {
+    if (!child) {
+        return ESP_RMAKER_INVALID_ARG;
+    }
+    if (bridge_internal_child_defer_node_config(child)) {
+        return ESP_RMAKER_OK;
+    }
     return esp_rmaker_internal_report_node_config_for_node(bridge_internal_child_node(child));
 }
 #endif /* CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE */

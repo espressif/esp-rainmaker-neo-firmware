@@ -636,7 +636,7 @@ esp_rmaker_error_t esp_rmaker_system_ctrl_clear_data_namespaces(void)
      * with the namespaces above, so this only has to clear RAM - but it must
      * happen, otherwise a data reset that does not reboot would leave armed
      * schedules firing actions for state that no longer exists. */
-    esp_rmaker_node_for_each(__drop_node_schedules_visitor, NULL);
+    esp_rmaker_node_for_each_local(__drop_node_schedules_visitor, NULL);
 
     return first_err;
 }

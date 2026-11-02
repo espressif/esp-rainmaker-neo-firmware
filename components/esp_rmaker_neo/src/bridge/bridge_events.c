@@ -32,14 +32,16 @@
 #include "network/mqtt_channels.h"
 #include "esp_rmaker_mqtt_channels.h"
 
-#include "esp_rmaker_credentials.h"
+#include "esp_rmaker_work_queue.h"
 
 #include "osal_log.h"
 #include "osal_mem_alloc.h"
 #include "osal_event_loop.h"
 #include "osal_random.h"
+#include "osal_scheduler.h"
 #include "osal_semaphore.h"
-#include "osal_time.h"
+#include "osal_task.h"
+#include "osal_ticks.h"
 
 #include "sdkconfig.h"
 
@@ -50,14 +52,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 static const char *TAG = "rmng_br_events";
 
 /* Cross-module helpers from bridge.c */
 extern void bridge_internal_lock(void);
 extern void bridge_internal_unlock(void);
-extern void bridge_handle_ack_success_add(const char *child_thing_name);
+extern void bridge_handle_ack_success_add(const char *bridge_local_id, const char *child_suffix, const char *child_thing_name);
 extern void bridge_handle_ack_failure_add(const char *bridge_local_id, const char *child_suffix, const char *error);
 extern void bridge_handle_ack_success_remove_by_local_id(const char *bridge_local_id);
 extern void bridge_handle_ack_failure_remove_by_local_id(const char *bridge_local_id, const char *error);
@@ -76,9 +77,9 @@ extern void bridge_handle_ack_failure_remove_by_local_id(const char *bridge_loca
  * Sized at compile time to ``1 + CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN``:
  * worst case is one inflight op per slot.
  *
- * Entries older than ::__PEND_EXPIRY_S are swept on the next register
- * call to prevent permanent occupation when an ack never arrives
- * (cloud bug, network drop after publish-ok, etc.).
+ * Entries older than ::__PEND_EXPIRY_S expire when an ack never arrives
+ * (cloud bug, network drop after publish-ok, etc.). An expired add fails
+ * with "timeout", and the SDK retries it. The sweep runs on each register and from a periodic timer.
  */
 
 typedef enum {
@@ -99,7 +100,7 @@ typedef struct {
             char child_thing_name[RMAKER_THING_NAME_BUFFER_SIZE];
         } remove;
     } u;
-    time_t inserted_s;
+    osal_tick_type_t inserted_ticks;  /**< Monotonic; wall time jumps at SNTP sync. */
 } __pending_entry_t;
 
 #ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN
@@ -109,6 +110,7 @@ typedef struct {
 #endif
 
 #define __PEND_EXPIRY_S 60
+#define __PEND_SWEEP_PERIOD_MS 10000
 
 /* Allocated once in bridge_to_cloud_init (prefers SPIRAM) and never freed -
  * lives for the process lifetime. At large CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN
@@ -119,6 +121,7 @@ typedef struct {
  * is NULL, so no further guards are needed. */
 static __pending_entry_t *__pending = NULL;
 static osal_semaphore_handle_t __pending_mutex = NULL;
+static osal_scheduler_task_handle_t __sweep_timer = NULL;
 
 static inline void __plock(void)
 {
@@ -134,19 +137,77 @@ static inline void __punlock(void)
     }
 }
 
-static time_t __now_s(void)
+static inline bool __pend_is_expired_locked(const __pending_entry_t *e, osal_tick_type_t now_ticks,
+        osal_tick_type_t expiry_ticks)
 {
-    return osal_get_time(NULL);
+    return e->used && (osal_tick_type_t)(now_ticks - e->inserted_ticks) > expiry_ticks;
 }
 
-static void __pend_sweep_expired_locked(time_t now)
+/* Takes one expired entry into out; returns false when none is left. */
+static bool __pend_take_expired(osal_tick_type_t now_ticks, __pending_entry_t *out)
 {
+    osal_tick_type_t expiry_ticks = osal_ticks_from_ms(__PEND_EXPIRY_S * 1000);
+    bool found = false;
+    __plock();
     for (size_t i = 0; i < __PEND_MAX; i++) {
-        if (__pending[i].used && (now - __pending[i].inserted_s) > __PEND_EXPIRY_S) {
-            OSAL_LOGW(TAG, "Expiring pending bridge request request_id=%s (no ack within %ds)",
-                      __pending[i].request_id, __PEND_EXPIRY_S);
+        if (__pend_is_expired_locked(&__pending[i], now_ticks, expiry_ticks)) {
+            *out = __pending[i];
             __pending[i].used = false;
+            found = true;
+            break;
         }
+    }
+    __punlock();
+    return found;
+}
+
+void bridge_to_cloud_expire_pending(osal_tick_type_t now_ticks)
+{
+    if (!__pending_mutex) {
+        return;
+    }
+    __pending_entry_t e;
+    while (__pend_take_expired(now_ticks, &e)) {
+        OSAL_LOGW(TAG, "Expiring pending bridge request request_id=%s local_id=%s (no ack within %ds)",
+                  e.request_id, e.bridge_local_id, __PEND_EXPIRY_S);
+        /* An expired remove needs no event: REMOVED was already posted at publish time. */
+        if (e.kind == __PEND_KIND_ADD) {
+            bridge_handle_ack_failure_add(e.bridge_local_id, e.u.add.child_suffix, "timeout");
+        }
+    }
+}
+
+static void __sweep_work(void *unused)
+{
+    (void)unused;
+    bridge_to_cloud_expire_pending(osal_task_get_tick_count());
+}
+
+/* Runs in timer context, so it only checks for expiry and hands the sweep to the work queue. */
+static void __sweep_timer_cb(void *unused)
+{
+    (void)unused;
+    osal_tick_type_t now_ticks = osal_task_get_tick_count();
+    osal_tick_type_t expiry_ticks = osal_ticks_from_ms(__PEND_EXPIRY_S * 1000);
+    bool expired = false;
+    __plock();
+    for (size_t i = 0; i < __PEND_MAX && !expired; i++) {
+        expired = __pend_is_expired_locked(&__pending[i], now_ticks, expiry_ticks);
+    }
+    __punlock();
+    if (expired) {
+        (void)esp_rmaker_work_queue_add_task(__sweep_work, NULL);
+    }
+}
+
+static void __sweep_timer_arm(void)
+{
+    if (__sweep_timer) {
+        return;
+    }
+    if (osal_scheduler_schedule_task_periodic(&__sweep_timer, __PEND_SWEEP_PERIOD_MS, __sweep_timer_cb, NULL) != OSAL_ERR_OK) {
+        OSAL_LOGW(TAG, "Pending sweep timer not armed; expiry runs only on the next request");
+        __sweep_timer = NULL;
     }
 }
 
@@ -155,8 +216,9 @@ static esp_rmaker_error_t __pend_register_add(const char *request_id, const char
     if (!__pending_mutex || !request_id || !bridge_local_id || !child_suffix) {
         return ESP_RMAKER_INVALID_ARG;
     }
+    bridge_to_cloud_expire_pending(osal_task_get_tick_count());
+    __sweep_timer_arm();
     __plock();
-    __pend_sweep_expired_locked(__now_s());
     int free_idx = -1;
     for (size_t i = 0; i < __PEND_MAX; i++) {
         if (!__pending[i].used) {
@@ -176,7 +238,7 @@ static esp_rmaker_error_t __pend_register_add(const char *request_id, const char
     snprintf(e->request_id, sizeof(e->request_id), "%s", request_id);
     snprintf(e->bridge_local_id, sizeof(e->bridge_local_id), "%s", bridge_local_id);
     snprintf(e->u.add.child_suffix, sizeof(e->u.add.child_suffix), "%s", child_suffix);
-    e->inserted_s = __now_s();
+    e->inserted_ticks = osal_task_get_tick_count();
     __punlock();
     return ESP_RMAKER_OK;
 }
@@ -186,8 +248,9 @@ static esp_rmaker_error_t __pend_register_remove(const char *request_id, const c
     if (!__pending_mutex || !request_id || !bridge_local_id || !child_thing_name) {
         return ESP_RMAKER_INVALID_ARG;
     }
+    bridge_to_cloud_expire_pending(osal_task_get_tick_count());
+    __sweep_timer_arm();
     __plock();
-    __pend_sweep_expired_locked(__now_s());
     int free_idx = -1;
     for (size_t i = 0; i < __PEND_MAX; i++) {
         if (!__pending[i].used) {
@@ -207,7 +270,7 @@ static esp_rmaker_error_t __pend_register_remove(const char *request_id, const c
     snprintf(e->request_id, sizeof(e->request_id), "%s", request_id);
     snprintf(e->bridge_local_id, sizeof(e->bridge_local_id), "%s", bridge_local_id);
     snprintf(e->u.remove.child_thing_name, sizeof(e->u.remove.child_thing_name), "%s", child_thing_name);
-    e->inserted_s = __now_s();
+    e->inserted_ticks = osal_task_get_tick_count();
     __punlock();
     return ESP_RMAKER_OK;
 }
@@ -257,21 +320,6 @@ static void __make_short_request_id(char out[RMAKER_BRIDGE_REQUEST_ID_BUF_SIZE])
         out[2 * b + 1] = hex[bytes[b] & 0xF];
     }
     out[RMAKER_BRIDGE_REQUEST_ID_LEN] = '\0';
-}
-
-static char *__compute_child_thing_name(const char *suffix)
-{
-    char *self = NULL;
-    if (esp_rmaker_credentials_get_thing_name(&self) != ESP_RMAKER_OK || !self) {
-        return NULL;
-    }
-    size_t need = strlen(self) + 2 /* "--" */ + strlen(suffix) + 1;
-    char *out = (char *)OSAL_CALLOC_EXTRAM(need, sizeof(char));
-    if (out) {
-        snprintf(out, need, "%s--%s", self, suffix);
-    }
-    free(self);
-    return out;
 }
 
 static char *__build_add_child_payload(const char *request_id, const char *suffix, const char *bridge_local_id)
@@ -333,6 +381,22 @@ esp_rmaker_error_t bridge_to_cloud_init(void)
     return ESP_RMAKER_OK;
 }
 
+void bridge_to_cloud_deinit(void)
+{
+    if (__sweep_timer) {
+        (void)osal_scheduler_cancel_task(&__sweep_timer);
+    }
+    if (!__pending_mutex) {
+        return;
+    }
+    /* The children go away with the bridge, so their requests must not expire into events later. */
+    __plock();
+    for (size_t i = 0; i < __PEND_MAX; i++) {
+        __pending[i].used = false;
+    }
+    __punlock();
+}
+
 esp_rmaker_error_t bridge_to_cloud_publish_add_child(struct esp_rmaker_bridge_child *child)
 {
     if (!child) {
@@ -347,20 +411,6 @@ esp_rmaker_error_t bridge_to_cloud_publish_add_child(struct esp_rmaker_bridge_ch
         free(suffix); free(local_id);
         return ESP_RMAKER_NO_MEM;
     }
-
-    /* Pre-compute the child's thing name (<self>--<suffix>) so it is
-     * already in the registry when the bridgeAck arrives keyed by the
-     * same name. */
-    char *child_thing_name = __compute_child_thing_name(suffix);
-    if (!child_thing_name) {
-        OSAL_LOGE(TAG, "Cannot compute child thing name (self credentials unavailable)");
-        free(suffix); free(local_id);
-        return ESP_RMAKER_INVALID_STATE;
-    }
-    bridge_internal_lock();
-    free(child->thing_name);
-    child->thing_name = child_thing_name;
-    bridge_internal_unlock();
 
     char request_id[RMAKER_BRIDGE_REQUEST_ID_BUF_SIZE];
     __make_short_request_id(request_id);
@@ -491,7 +541,7 @@ esp_rmaker_error_t bridge_internal_dispatch_from_cloud_event(const char *event_n
             bridge_handle_ack_failure_add(entry.bridge_local_id, entry.u.add.child_suffix, "missing child_node_id");
             return ESP_RMAKER_OK;
         }
-        bridge_handle_ack_success_add(child_thing_name);
+        bridge_handle_ack_success_add(entry.bridge_local_id, entry.u.add.child_suffix, child_thing_name);
         break;
     }
     case __PEND_KIND_REMOVE:

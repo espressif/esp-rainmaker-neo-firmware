@@ -28,7 +28,9 @@ class _BridgeCommandBase(Command):
 
 
 class CommandBridgeAddChild(_BridgeCommandBase):
-    """Request creation of a bridged child Thing."""
+    """Create a bridged child and wait for its cloud registration.
+
+    A stop error removes the child. After a timeout the child stays, and the SDK retries."""
 
     sub_char_attr = "bridge_sub_add_child"
 
@@ -51,7 +53,7 @@ class CommandBridgeAddChild(_BridgeCommandBase):
 
 class CommandBridgeAddChildNoAck(_BridgeCommandBase):
     """Fire-and-forget add: returns OK as soon as the bridge SDK accepts
-    the request. Caller must poll list_children to confirm READY."""
+    the request. Caller must poll list_children to confirm REGISTERED."""
 
     sub_char_attr = "bridge_sub_add_child_no_ack"
 

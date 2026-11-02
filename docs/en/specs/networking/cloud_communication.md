@@ -200,3 +200,5 @@ Responses arrive on `from_cloud` as a `bridgeAck` event, correlated by `request_
 ```
 
 An ack whose `request_id` does not match a pending request is ignored (duplicate or stale ack). All other events (`getGroupInfo`, `setNodeConfig`, …) work per-child unchanged, addressed via the child's own topics.
+
+The bridge sends `addChild` again for each child after each boot, and after a failed `addChild`. The retry depends on the error; see [Registration errors](../bridge.md#registration-errors).

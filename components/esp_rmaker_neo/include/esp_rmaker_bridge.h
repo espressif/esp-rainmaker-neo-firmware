@@ -18,9 +18,15 @@
  * The SDK is intentionally agnostic to *how* bridging happens on the
  * bridge-side protocol (Zigbee, Matter, BLE-mesh, proprietary RF, etc.).
  * This header exposes only:
- *  - the lifecycle of a child Thing on the cloud (add/remove);
+ *  - the lifecycle of a child (create/remove) and its cloud registration;
  *  - marking a child reachable/unreachable;
  *  - introspection of child handles.
+ *
+ * A child exists locally from ``esp_rmaker_bridge_child_create()``: its node,
+ * devices, parameter writes and NVS work with no cloud. The SDK registers the child in the
+ * cloud when the cloud subscription is live and the bridge has a group, and retries
+ * after a failure. Only cloud traffic waits for the registration. See the bridge
+ * page of the specs (``docs/en/specs/bridge.md``) for the lifecycle and the errors.
  *
  * Child param/iparam state reporting and inbound cloud->child param
  * delivery reuse the existing data-model APIs. Create virtual
@@ -54,7 +60,7 @@
 /**
  * @brief Maximum length of the caller-supplied ``child_suffix``
  *        (excluding NUL). The suffix format is documented on
- *        ::esp_rmaker_bridge_add_child.
+ *        ::esp_rmaker_bridge_child_create.
  */
 #define ESP_RMAKER_BRIDGE_CHILD_SUFFIX_LEN_MAX   32
 
@@ -91,18 +97,25 @@ extern "C" {
 /**
  * @brief Opaque handle for a bridged child device.
  *
- * Returned in the ``RMAKER_EVENT_BRIDGE_CHILD_ADDED`` event payload after
- * a successful ::esp_rmaker_bridge_add_child cloud round-trip, and used
- * as the identifier for all subsequent per-child operations.
+ * Returned by ::esp_rmaker_bridge_child_create, or in the
+ * ``RMAKER_EVENT_BRIDGE_CHILD_ADDED`` event payload, and used as the
+ * identifier for all subsequent per-child operations.
  */
 typedef struct esp_rmaker_bridge_child *esp_rmaker_bridge_child_handle_t;
+
+/** Cloud registration state of a bridged child. */
+typedef enum {
+    ESP_RMAKER_BRIDGE_CHILD_UNREGISTERED = 0, /**< Not registered; the SDK registers it when it can. */
+    ESP_RMAKER_BRIDGE_CHILD_REGISTERING,      /**< addChild sent; waiting for the bridgeAck. */
+    ESP_RMAKER_BRIDGE_CHILD_REGISTERED,       /**< The cloud confirmed the child. */
+} esp_rmaker_bridge_child_cloud_state_t;
 
 /**
  * @brief Event data for ::RMAKER_EVENT_BRIDGE_CHILD_ADDED.
  */
 typedef struct {
-    esp_rmaker_bridge_child_handle_t child;                     /**< Newly-created child handle. */
-    char child_thing_name[ESP_RMAKER_THING_NAME_BUFFER_SIZE]; /**< Cloud-assigned thing name. */
+    esp_rmaker_bridge_child_handle_t child;                     /**< Handle of the registered child. */
+    char child_thing_name[ESP_RMAKER_THING_NAME_BUFFER_SIZE]; /**< Thing name, ``<bridge thing name>--<suffix>``. */
     char bridge_local_id[ESP_RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE];    /**< Identifier supplied by the bridge. */
 } esp_rmaker_event_bridge_child_added_t;
 
@@ -110,7 +123,7 @@ typedef struct {
  * @brief Event data for ::RMAKER_EVENT_BRIDGE_CHILD_REMOVED.
  */
 typedef struct {
-    char child_thing_name[ESP_RMAKER_THING_NAME_BUFFER_SIZE]; /**< Removed child thing name. */
+    char child_thing_name[ESP_RMAKER_THING_NAME_BUFFER_SIZE]; /**< Removed child thing name, or "" if the cloud did not register the child. */
     char bridge_local_id[ESP_RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE];    /**< Identifier supplied by the bridge. */
 } esp_rmaker_event_bridge_child_removed_t;
 
@@ -134,40 +147,70 @@ typedef struct {
 /* Public functions ***********************************************/
 
 /**
- * @brief Request creation of a bridged child Thing on the cloud.
+ * @brief Create a bridged child locally and return its handle at once.
  *
- * Always performs a cloud round-trip. The cloud is authoritative for
- * idempotency: re-issuing this call with a previously-seen
- * ``bridge_local_id`` returns the same child Thing name without creating
- * a duplicate.
+ * The child gets its thing name, ``<bridge thing name>--<suffix>``, and its node at once.
+ * Build its devices on ::esp_rmaker_bridge_child_node. This needs no MQTT connection,
+ * no cloud subscription and no user. Valid after ``esp_rmaker_node_init()``.
  *
- * Asynchronous. On success the SDK posts ``RMAKER_EVENT_BRIDGE_CHILD_ADDED``
- * with the child handle and assigned thing name. On failure or timeout it
- * posts ``RMAKER_EVENT_BRIDGE_CHILD_ADD_FAILED``.
+ * The SDK registers the child in the cloud by itself; ``RMAKER_EVENT_BRIDGE_CHILD_ADDED``
+ * reports success. ``RMAKER_EVENT_BRIDGE_CHILD_ADD_FAILED`` reports one failed attempt:
+ * the child stays, and the SDK retries.
  *
- * @param[in] child_suffix     The desired suffix component of the child's
- *                             thing name (after the ``<parent>--``
- *                             prefix). Must match ``[A-Za-z0-9_]+``, max
- *                             ::ESP_RMAKER_BRIDGE_CHILD_SUFFIX_LEN_MAX
- *                             characters - single hyphens not permitted.
- * @param[in] bridge_local_id  The bridge-protocol identifier for this
- *                             child (e.g. Zigbee EUI-64). Used for
- *                             idempotency across bridge reboots.
- *                             Max ::ESP_RMAKER_BRIDGE_LOCAL_ID_LEN_MAX
- *                             characters.
+ * @param[in]  child_suffix     The suffix of the thing name. Must match ``[A-Za-z0-9_]+``, max
+ *                              ::ESP_RMAKER_BRIDGE_CHILD_SUFFIX_LEN_MAX characters. A hyphen is not permitted.
+ * @param[in]  bridge_local_id  The bridge-protocol identifier of the child (e.g. Zigbee EUI-64).
+ *                              Max ::ESP_RMAKER_BRIDGE_LOCAL_ID_LEN_MAX characters.
+ * @param[out] out_child        The child handle.
  *
- * @return ESP_RMAKER_OK if the request was enqueued; the event-loop
- *         event reports the eventual outcome.
- * @return ESP_RMAKER_INVALID_STATE if a child with this ``bridge_local_id`` waits for its remove.
+ * @return ESP_RMAKER_OK for a new child.
+ * @return ESP_RMAKER_ALREADY_EXISTS if the ``bridge_local_id`` is known; ``*out_child`` is the existing child.
+ *         A child that stopped after a registration error starts to register again.
+ * @return ESP_RMAKER_INVALID_ARG if the suffix or the local ID is not valid, or another child has the suffix.
+ * @return ESP_RMAKER_INVALID_STATE if the bridge is not initialised, the bridge thing name is not known,
+ *         or a child with this ``bridge_local_id`` waits for its remove.
+ * @return ESP_RMAKER_NO_MEM if no child slot is free (``CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN``).
+ */
+esp_rmaker_error_t esp_rmaker_bridge_child_create(
+    const char *child_suffix,
+    const char *bridge_local_id,
+    esp_rmaker_bridge_child_handle_t *out_child);
+
+/**
+ * @brief Get the child for @p bridge_local_id, or NULL.
+ */
+esp_rmaker_bridge_child_handle_t esp_rmaker_bridge_child_find(
+    const char *bridge_local_id);
+
+/**
+ * @brief Get the cloud registration state of @p child.
+ */
+esp_rmaker_bridge_child_cloud_state_t esp_rmaker_bridge_child_get_cloud_state(
+    esp_rmaker_bridge_child_handle_t child);
+
+/**
+ * @brief Create a bridged child, as ::esp_rmaker_bridge_child_create, with no handle.
+ *
+ * Get the handle with ::esp_rmaker_bridge_child_find, or in ``RMAKER_EVENT_BRIDGE_CHILD_ADDED``.
+ *
+ * @param[in] child_suffix     As for ::esp_rmaker_bridge_child_create.
+ * @param[in] bridge_local_id  As for ::esp_rmaker_bridge_child_create.
+ *
+ * @return ESP_RMAKER_OK for a new child, and also for a known ``bridge_local_id``.
+ * @return Otherwise the errors of ::esp_rmaker_bridge_child_create.
  */
 esp_rmaker_error_t esp_rmaker_bridge_add_child(
     const char *child_suffix,
     const char *bridge_local_id);
 
 /**
- * @brief Request removal of a previously-added bridged child.
+ * @brief Request removal of a bridged child.
  *
- * Asynchronous. The SDK posts ``RMAKER_EVENT_BRIDGE_CHILD_REMOVED``
+ * Asynchronous. For a child that the cloud did not register, the SDK frees the child
+ * locally, sends no ``removeChild`` and posts ``RMAKER_EVENT_BRIDGE_CHILD_REMOVED``
+ * with an empty thing name.
+ *
+ * For a registered child, the SDK posts ``RMAKER_EVENT_BRIDGE_CHILD_REMOVED``
  * **optimistically**, immediately after the ``removeChild`` cloud
  * publish succeeds - before the cloud's ``bridgeAck`` arrives. The
  * subsequent ``bridgeAck`` is correlated by ``request_id``: on success
@@ -182,8 +225,9 @@ esp_rmaker_error_t esp_rmaker_bridge_add_child(
  * After the ``REMOVED`` event fires, the handle is no longer valid.
  *
  * @note A failed publish posts only ``RMAKER_EVENT_BRIDGE_CHILD_REMOVE_FAILED``; the child stays registered.
+ * @note A child that waits for its add ``bridgeAck`` is removed when that ack arrives; ``_ADDED`` is not posted.
  *
- * @param[in] child  Handle returned in the ``_ADDED`` event.
+ * @param[in] child  Child handle.
  *
  * @return ESP_RMAKER_OK if the request was enqueued.
  */
@@ -191,11 +235,24 @@ esp_rmaker_error_t esp_rmaker_bridge_remove_child(
     esp_rmaker_bridge_child_handle_t child);
 
 /**
+ * @brief Request removal of a bridged child by its ``bridge_local_id``.
+ *
+ * @note Same outcome events as ::esp_rmaker_bridge_remove_child.
+ *
+ * @param[in] bridge_local_id  Identifier given to ::esp_rmaker_bridge_child_create.
+ *
+ * @return ESP_RMAKER_OK if the request was enqueued, ESP_RMAKER_NOT_FOUND if the SDK does not know the child.
+ */
+esp_rmaker_error_t esp_rmaker_bridge_remove_child_by_local_id(
+    const char *bridge_local_id);
+
+/**
  * @brief Mark a bridged child reachable or unreachable on the
  *        bridge-side network.
  *
- * Queues an iparams shadow update for the child with
- * ``{state:{reported:{online: <online>}}}``. Use this when the child is
+ * Stores the value in all cloud states. For a registered child, also queues an
+ * iparams shadow update with ``{state:{reported:{online: <online>}}}``; the SDK
+ * publishes the stored value at registration. Use this when the child is
  * still attached (do not call ::esp_rmaker_bridge_remove_child for
  * transient unreachability).
  *
@@ -209,7 +266,9 @@ esp_rmaker_error_t esp_rmaker_bridge_child_mark_online(
     bool online);
 
 /**
- * @brief Get the cloud-assigned thing name for a child.
+ * @brief Get the thing name of a child, ``<bridge thing name>--<suffix>``.
+ *
+ * Valid from ::esp_rmaker_bridge_child_create; the cloud registers the child with this name.
  *
  * @param[in] child  Child handle.
  *
@@ -238,7 +297,9 @@ const char *esp_rmaker_bridge_child_bridge_local_id(
  * publishes ``setNodeConfig`` on the child's MQTT topic only if the
  * checksum differs from the value persisted in the per-child NVS record.
  *
- * @param[in] child Child handle (must be READY).
+ * @note Before registration, the call returns ESP_RMAKER_OK; the SDK publishes at registration.
+ *
+ * @param[in] child Child handle, in any cloud state.
  * @return ESP_RMAKER_OK on success.
  */
 esp_rmaker_error_t esp_rmaker_report_node_config_for_child(
@@ -248,14 +309,14 @@ esp_rmaker_error_t esp_rmaker_report_node_config_for_child(
  * @brief Get the per-child node handle for ``child``.
  *
  * Each bridge child owns its own ::esp_rmaker_node_t.
- * Use this handle with the standard node helpers to populate the child
- * after ``RMAKER_EVENT_BRIDGE_CHILD_ADDED``.
+ * Use this handle with the standard node helpers to populate the child,
+ * from ::esp_rmaker_bridge_child_create on.
  *
  * The returned handle is stable for the slot's lifetime; freeing the
  * child invalidates the contents but the pointer itself is reused on the
  * next slot allocation.
  *
- * @param[in] child Child handle returned in the ``_ADDED`` event.
+ * @param[in] child Child handle.
  * @return Node handle, or NULL if ``child`` is NULL.
  */
 esp_rmaker_node_t *esp_rmaker_bridge_child_node(
@@ -271,7 +332,9 @@ esp_rmaker_node_t *esp_rmaker_bridge_child_node(
  * and if the checksum differs from the per-child NVS record publishes
  * ``setNodeConfig`` on the child's MQTT topic.
  *
- * @param[in] child  Child handle (must be ``READY``).
+ * @note Valid in all cloud states. Before registration, the SDK publishes at registration.
+ *
+ * @param[in] child  Child handle.
  * @return ESP_RMAKER_OK on enqueue; the eventual publish outcome is
  *         signalled via the standard cloud-event ack callback.
  */

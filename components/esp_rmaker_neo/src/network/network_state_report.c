@@ -647,7 +647,7 @@ static void __state_change_handler_group_task(void *payload)
     OSAL_LOGD(TAG, "Received group control state changes (sg='%s'): %s",
               p_payload->subgroup, payload_str);
 
-    /* Group control: walk every node (self + ready children). For a
+    /* Group control: walk every node (self + registered children). For a
      * subgroup-targeted topic, the visitor filters by membership; for
      * broadcast (subgroup == ""), every node is dispatched. The
      * data-model handler matches devices by type within each node, so a
@@ -1484,7 +1484,7 @@ esp_rmaker_error_t esp_rmaker_state_deinit(void)
         return err;
     }
 
-    /* Reset every node's update info list (self + ready children), each
+    /* Reset every node's update info list (self + local children), each
      * under its own lock. */
     esp_rmaker_state_drop_all_nodes();
 
@@ -1779,7 +1779,7 @@ static esp_rmaker_error_t __drop_node_visitor(const esp_rmaker_node_t *node, voi
 
 void esp_rmaker_state_drop_all_nodes(void)
 {
-    esp_rmaker_node_for_each(__drop_node_visitor, NULL);
+    esp_rmaker_node_for_each_local(__drop_node_visitor, NULL);
 }
 
 esp_rmaker_error_t esp_rmaker_state_delete_named_shadow_for_node(const esp_rmaker_node_t *node)

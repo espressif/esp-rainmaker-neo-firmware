@@ -63,6 +63,7 @@ from helpers.config import (
 )
 from helpers.fixtures import (
     HeapStatusTracker,
+    _associate_to_new_group,
     _associated_user1_node_host_ctrl,
     _associated_user1_node_host_ctrl_with_user1_connected,
     _firmware_instance_host_ctrl,
@@ -241,6 +242,44 @@ def test_bridge_child_invalid_suffix(configured_bridge_parent):
     for suffix in ("a-b", "", "a" * 33, "with space"):
         child = node_host_ctrl.bridge.add_child(suffix, f"local-{suffix or 'empty'}")
         assert child is None, f"add_child unexpectedly accepted suffix {suffix!r}"
+
+
+@pytest.mark.firmware
+def test_bridge_child_registers_after_user_mapping(
+    associated_user1_node_host_ctrl_bridge_with_user1_connected,
+):
+    """A child added while the bridge has no group registers after the bridge gets a group."""
+    node_host_ctrl, user, _group_id = (
+        associated_user1_node_host_ctrl_bridge_with_user1_connected
+    )
+    _set_test_node_config(node_host_ctrl, _PARENT_CONFIG_PATH, _PARENT_TAGS_PATH)
+
+    # Leave the bridge with no group: associate it to a new group, then delete that group
+    group_api = Group(user=user)
+    empty_group_id = _associate_to_new_group(
+        "Test Empty Group", node_host_ctrl, user, group_api
+    )
+    group_api.delete_group(group_id=empty_group_id)
+
+    start_node_host_ctrl(node_host_ctrl)
+    assert node_host_ctrl.get_group_info_str() is None, "Bridge has group info"
+
+    # The SDK keeps the child and sends no addChild while the bridge has no group
+    assert node_host_ctrl.bridge.add_child_no_ack("pre", "local-pre")
+    time.sleep(10)
+    assert node_host_ctrl.bridge.list_children() == [], (
+        "Child registered while the bridge has no group"
+    )
+
+    node_host_ctrl.clear_on_group_info()
+    _associate_to_new_group("Test Bridge Group", node_host_ctrl, user, group_api)
+    assert node_host_ctrl.wait_on_group_info(60000), (
+        "Bridge did not receive group info after the mapping"
+    )
+    children = node_host_ctrl.bridge.wait_for_children(1, timeout_s=60.0)
+    assert len(children) == 1, "Child did not register after the mapping"
+    assert children[0].thing_name == f"{node_host_ctrl.node_thing_name}--pre"
+    assert node_host_ctrl.bridge.remove_child(children[0])
 
 
 @pytest.mark.firmware

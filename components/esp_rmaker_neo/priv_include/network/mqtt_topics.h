@@ -106,7 +106,7 @@ int esp_rmaker_topic_ctx_resolve_thing_name(const esp_rmaker_topic_ctx_t *ctx, c
 
 /**
  * @brief True if topics built from the group of ``ctx`` are safe to publish.
- * @note Self waits for the getGroupInfo reply of the current connection; a child is always usable.
+ * @note Self waits for the getGroupInfo reply of the current connection; a child waits for its registration.
  */
 bool esp_rmaker_topic_ctx_group_usable(const esp_rmaker_topic_ctx_t *ctx);
 

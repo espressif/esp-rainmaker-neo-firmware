@@ -145,7 +145,7 @@ static void __from_cloud_task(void *arg_in)
     if (!child) {
         /* Cloud may keep delivering inflight messages for a child the
          * firmware just tore down (post-remove). Expected, harmless. */
-        OSAL_LOGD(TAG, "from_cloud: no READY child for %s (post-remove or unknown)", arg->thing_name);
+        OSAL_LOGD(TAG, "from_cloud: no registered child for %s (post-remove or unknown)", arg->thing_name);
     } else if (!esp_rmaker_topic_ctx_is_valid(child_ctx)) {
         OSAL_LOGW(TAG, "from_cloud: child ctx invalid for %s", arg->thing_name);
     } else {
@@ -200,7 +200,7 @@ static void __cb_params(const char *topic, size_t topic_len, void *payload, size
 
     esp_rmaker_bridge_child_handle_t child = bridge_internal_find_by_thing_name(child_thing_name);
     if (!child) {
-        OSAL_LOGD(TAG, "params: no READY child for %s (post-remove or unknown)", child_thing_name);
+        OSAL_LOGD(TAG, "params: no registered child for %s (post-remove or unknown)", child_thing_name);
         return;
     }
 

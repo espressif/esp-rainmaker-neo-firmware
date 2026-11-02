@@ -388,32 +388,32 @@ void test_bridge_accessors_remove_child_on_work_queue(void)
     esp_rmaker_runtime_gate_set_active(true);
 
     /* A failed publish keeps the child, so that the app can remove it again */
-    a->state = RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE;
+    a->state = ESP_RMAKER_BRIDGE_CHILD_STATE_REMOVING;
     esp_rmaker_mqtt_impl.publish = __publish_count;
     bridge_internal_test_run_remove_child("lid_a");
     bool kept_on_failure = bridge_internal_find_by_local_id("lid_a") == a;
-    esp_rmaker_bridge_child_state_t state_after_failure = a->state;
+    bool pending_after_failure = a->state == ESP_RMAKER_BRIDGE_CHILD_STATE_REMOVING;
 
     /* A sent remove frees the slot */
-    a->state = RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE;
+    a->state = ESP_RMAKER_BRIDGE_CHILD_STATE_REMOVING;
     esp_rmaker_mqtt_impl.publish = __publish_ok;
     bridge_internal_test_run_remove_child("lid_a");
     bool freed = bridge_internal_find_by_local_id("lid_a") == NULL;
 
-    /* A task for a child that is not PENDING_REMOVE does nothing */
+    /* A task for a child that does not wait for its remove does nothing */
     bridge_internal_test_run_remove_child("lid_b");
     bool other_kept = bridge_internal_find_by_local_id("lid_b") == b;
-    esp_rmaker_bridge_child_state_t other_state = b->state;
+    esp_rmaker_bridge_child_cloud_state_t other_state = b->cloud_state;
 
     esp_rmaker_runtime_gate_set_active(false);
     esp_rmaker_mqtt_impl = saved_impl;
     __teardown();
 
     TEST_ASSERT_TRUE(kept_on_failure);
-    TEST_ASSERT_EQUAL(RMNG_BRIDGE_CHILD_STATE_READY, state_after_failure);
+    TEST_ASSERT_FALSE(pending_after_failure);
     TEST_ASSERT_TRUE(freed);
     TEST_ASSERT_TRUE(other_kept);
-    TEST_ASSERT_EQUAL(RMNG_BRIDGE_CHILD_STATE_READY, other_state);
+    TEST_ASSERT_EQUAL(ESP_RMAKER_BRIDGE_CHILD_REGISTERED, other_state);
 }
 
 /* find_by_thing_name / find_by_local_id round-trip *************************/
@@ -517,8 +517,8 @@ void test_bridge_accessors_before_init(void)
     TEST_ASSERT_NULL(bridge_internal_find_by_nvs_key("0123456789abcd"));
 
     int visits = 0;
-    bridge_internal_for_each_ready_child(__count_child, &visits);
-    bridge_internal_for_each_ready_node(__count_node, &visits);
+    bridge_internal_for_each_registered_child(__count_child, &visits);
+    bridge_internal_for_each_registered_node(__count_node, &visits);
     TEST_ASSERT_EQUAL(0, visits);
 
     __teardown();

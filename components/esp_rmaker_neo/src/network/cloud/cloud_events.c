@@ -477,6 +477,9 @@ static void __getGroupInfo_self(esp_rmaker_cloud_events_tracker_t *p_events_trac
 #else
     (void)migrated;
 #endif
+#ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
+    bridge_internal_self_group_updated(primary[0] != '\0');
+#endif
 }
 
 #ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE

@@ -604,7 +604,7 @@ static void __trigger_state_report_task(void *unused)
     if (!esp_rmaker_should_do_work()) {
         return;
     }
-    /* Walk self + ready children, reporting each node's changed triggers to
+    /* Walk self + registered children, reporting each node's changed triggers to
      * its own topic. */
     esp_rmaker_node_for_each(__trigger_report_visitor, NULL);
 }
@@ -757,8 +757,8 @@ esp_rmaker_error_t esp_rmaker_automation_service_deinit(void)
         osal_scheduler_cancel_task(&__priv_data->trigger_state_report_task_handle);
         __priv_data->trigger_state_report_task_handle = NULL;
     }
-    /* Free every node's trigger list (self + ready children). */
-    esp_rmaker_node_for_each(__drop_all_visitor, NULL);
+    /* Free every node's trigger list (self + local children). */
+    esp_rmaker_node_for_each_local(__drop_all_visitor, NULL);
 
     if (__priv_data->mutex) {
         osal_semaphore_delete(__priv_data->mutex);

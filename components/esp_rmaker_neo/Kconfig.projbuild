@@ -68,6 +68,9 @@ menu "ESP RainMaker Neo Configuration"
                 multiple bridged child devices that have no direct AWS IoT MQTT connection of their
                 own.
 
+                A child exists locally before the cloud registers it; see the child lifecycle on
+                the bridge page of the specs (docs/en/specs/bridge.md).
+
                 Default is disabled. Enable only on firmware images intended to act as a bridge.
 
         config ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN
@@ -78,6 +81,34 @@ menu "ESP RainMaker Neo Configuration"
             help
                 Static slot pool size for bridged children. Each slot holds a fixed child handle;
                 adding a child returns an error once the pool is exhausted.
+
+        config ESP_RMAKER_NEO_BRIDGE_REGISTER_MAX_IN_FLIGHT
+            int "Maximum addChild requests in flight"
+            depends on ESP_RMAKER_NEO_BRIDGE_ENABLE
+            range 1 64
+            default 8
+            help
+                The SDK registers each bridged child in the cloud with an addChild request.
+                This option sets how many requests can wait for their bridgeAck at the same time.
+                The SDK sends the next request when an ack or a timeout frees a place.
+
+        config ESP_RMAKER_NEO_BRIDGE_REGISTER_RETRY_MIN_S
+            int "First retry delay of a failed child registration (seconds)"
+            depends on ESP_RMAKER_NEO_BRIDGE_ENABLE
+            range 1 3600
+            default 5
+            help
+                After a failed addChild, the SDK waits this delay before it sends the request again.
+                The delay doubles after each failure, up to ESP_RMAKER_NEO_BRIDGE_REGISTER_RETRY_MAX_S.
+                Some errors do not use the delay; see the bridge page of the specs.
+
+        config ESP_RMAKER_NEO_BRIDGE_REGISTER_RETRY_MAX_S
+            int "Maximum retry delay of a failed child registration (seconds)"
+            depends on ESP_RMAKER_NEO_BRIDGE_ENABLE
+            range ESP_RMAKER_NEO_BRIDGE_REGISTER_RETRY_MIN_S 86400
+            default 600
+            help
+                The largest delay between two addChild requests for one bridged child.
 
         config ESP_RMAKER_NEO_CONSOLE_ENABLE
             bool "Enable serial console"
