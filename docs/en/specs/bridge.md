@@ -144,6 +144,8 @@ sequenceDiagram
     alt Unregistered
         Note over sdk: Free the child on the node
         sdk -->> app: RMAKER_EVENT_BRIDGE_CHILD_REMOVED (empty thing name)
+        Note over sdk,cloud: An earlier boot may have registered the child
+        sdk ->> cloud: removeChild, when the subscription is live
     else Registering
         Note over sdk: Wait for the bridgeAck of addChild
         alt Success
@@ -155,6 +157,7 @@ sequenceDiagram
             cloud -->> sdk: bridgeAck (error), or no ack in 60 seconds
             Note over sdk: Free the child on the node
             sdk -->> app: RMAKER_EVENT_BRIDGE_CHILD_REMOVED (empty thing name)
+            sdk ->> cloud: removeChild, when the subscription is live
         end
     else Registered
         sdk ->> cloud: removeChild
@@ -168,6 +171,14 @@ sequenceDiagram
 ```
 
 After `RMAKER_EVENT_BRIDGE_CHILD_REMOVED`, the child handle is not valid. A remove also erases the parameter values, schedules and triggers of the child from NVS. While a remove waits, a create with the same local ID returns `ESP_RMAKER_INVALID_STATE`; create the child again after `REMOVED`.
+
+The SDK keeps the cloud state only in RAM. So after a reboot, a child is `Unregistered` until its `addChild` gets an ack, even if the cloud registered it on an earlier boot. That is why a remove of an `Unregistered` child also sends `removeChild`. The cloud answers success for a child that it does not have.
+
+- `removeChild` needs only the cloud subscription, not a group. The SDK sends it when the subscription is live.
+- If it fails, the SDK sends it again on the next reconnect, or after `CONFIG_ESP_RMAKER_NEO_BRIDGE_REGISTER_RETRY_MAX_S`.
+- If the app creates the child again before the SDK sends `removeChild`, the SDK drops the request. While the request waits for its ack, a create with the same local ID returns `ESP_RMAKER_INVALID_STATE`.
+
+**Known gap:** the SDK keeps this request in RAM only. If the bridge reboots before the subscription is live, the request is lost, and the cloud keeps the child. When the user removes the bridge from its home, the cloud deletes all its children.
 
 ## Events
 

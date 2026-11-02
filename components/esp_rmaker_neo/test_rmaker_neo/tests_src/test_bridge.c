@@ -599,6 +599,7 @@ typedef struct {
     esp_rmaker_bridge_child_cloud_state_t state_after;
     int publishes;
     int publishes_after_backoff;
+    bool last_is_remove;
     osal_event_group_bits_t bits;
     esp_rmaker_event_bridge_child_failed_t failed;
     esp_rmaker_event_bridge_child_removed_t removed;
@@ -628,6 +629,7 @@ static void __br_add_then_expire(bool remove_first, __br_expiry_result_t *r)
     bridge_internal_test_end_register_backoff();
     __br_run_register();
     r->publishes_after_backoff = __br_spy_count;
+    r->last_is_remove = strstr(__br_spy_payload, "child_local_id") == NULL;
 
     r->bits = __br_end(node, &saved_impl, TEST_BR_EV_REMOVED | TEST_BR_EV_ADD_FAILED);
     r->failed = __br_failed_event;
@@ -662,7 +664,9 @@ void test_bridge_remove_during_pending_add_then_timeout(void)
     TEST_ASSERT_EQUAL(ESP_RMAKER_OK, r.remove_err);
     TEST_ASSERT_TRUE(r.kept_before_expiry);
     TEST_ASSERT_TRUE(r.child_gone);
-    TEST_ASSERT_EQUAL(1, r.publishes_after_backoff);
+    /* The cloud may have created the child before the timeout, so the SDK sends removeChild */
+    TEST_ASSERT_EQUAL(2, r.publishes_after_backoff);
+    TEST_ASSERT_TRUE(r.last_is_remove);
     /* The app asked for the removal, so the timeout reports REMOVED and not ADD_FAILED. */
     TEST_ASSERT_TRUE(r.bits & TEST_BR_EV_REMOVED);
     TEST_ASSERT_FALSE(r.bits & TEST_BR_EV_ADD_FAILED);
@@ -866,7 +870,25 @@ void test_bridge_register_suffix_in_use_stops(void)
     TEST_ASSERT_EQUAL_STRING("child_suffix_in_use", r.failed.error);
 }
 
-void test_bridge_remove_unregistered_is_local(void)
+/* Injects a bridgeAck with status for the last spied publish */
+static void __br_ack_last(const char *status)
+{
+    char request_id[32] = {0};
+    (void)__br_spy_request_id(request_id, sizeof(request_id));
+    char ack[128];
+    snprintf(ack, sizeof(ack), "{\"request_id\":\"%s\",\"status\":\"%s\",\"error\":\"internal_error\"}", request_id, status);
+    __br_inject_ack(ack);
+}
+
+/* True if the last spied publish is a removeChild for thing */
+static bool __br_last_is_remove_of(const char *thing)
+{
+    char node_id[ESP_RMAKER_THING_NAME_BUFFER_SIZE] = {0};
+    return __br_spy_field("child_node_id", node_id, sizeof(node_id)) && strcmp(node_id, thing) == 0 &&
+           strstr(__br_spy_payload, "child_local_id") == NULL;
+}
+
+void test_bridge_remove_unregistered_sends_cleanup(void)
 {
     osal_mqtt_impl_t saved_impl;
     esp_rmaker_node_t *node = __br_begin(&saved_impl);
@@ -874,25 +896,169 @@ void test_bridge_remove_unregistered_is_local(void)
     esp_rmaker_bridge_child_handle_t child = NULL;
     esp_rmaker_bridge_child_handle_t again = NULL;
     (void)esp_rmaker_bridge_child_create("rm", "lid-rm", &child);
-    __br_open_gate();
+    char thing[ESP_RMAKER_THING_NAME_BUFFER_SIZE];
+    snprintf(thing, sizeof(thing), "%s", esp_rmaker_bridge_child_thing_name(child));
     esp_rmaker_error_t remove_err = esp_rmaker_bridge_remove_child(child);
-    esp_rmaker_error_t create_err = esp_rmaker_bridge_child_create("rm", "lid-rm", &again);
-    /* A child that waits for its remove does not register */
-    __br_run_register();
+    esp_rmaker_error_t create_while_removing = esp_rmaker_bridge_child_create("rm", "lid-rm", &again);
     bridge_internal_test_run_remove_child("lid-rm");
     bool gone = esp_rmaker_bridge_child_find("lid-rm") == NULL;
-    int publishes = __br_spy_count;
+    int publishes_at_remove = __br_spy_count;
+    /* The node may not know that an earlier boot registered the child, so the SDK sends removeChild */
+    __br_open_gate();
+    __br_run_register();
+    int publishes_online = __br_spy_count;
+    bool sent_remove = __br_last_is_remove_of(thing);
+    esp_rmaker_error_t create_while_sent = esp_rmaker_bridge_child_create("rm", "lid-rm", &again);
+    __br_ack_last("success");
+    esp_rmaker_error_t create_after_ack = esp_rmaker_bridge_child_create("rm", "lid-rm", &again);
 
     osal_event_group_bits_t bits = __br_end(node, &saved_impl, TEST_BR_EV_REMOVED);
     esp_rmaker_event_bridge_child_removed_t removed = __br_removed_event;
 
     TEST_ASSERT_EQUAL(ESP_RMAKER_OK, remove_err);
-    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_STATE, create_err);
+    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_STATE, create_while_removing);
     TEST_ASSERT_TRUE(gone);
-    TEST_ASSERT_EQUAL(0, publishes);
+    TEST_ASSERT_EQUAL(0, publishes_at_remove);
+    TEST_ASSERT_EQUAL(1, publishes_online);
+    TEST_ASSERT_TRUE(sent_remove);
+    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_STATE, create_while_sent);
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, create_after_ack);
     TEST_ASSERT_TRUE(bits & TEST_BR_EV_REMOVED);
     TEST_ASSERT_EQUAL_STRING("lid-rm", removed.bridge_local_id);
     TEST_ASSERT_EQUAL_STRING("", removed.child_thing_name);
+}
+
+/* Fails the addChild of a child with error and removes the child; returns the publishes after the cleanup job */
+static int __br_remove_after_add_error(const char *error, bool while_registering, bool *sent_remove)
+{
+    osal_mqtt_impl_t saved_impl;
+    esp_rmaker_node_t *node = __br_begin(&saved_impl);
+
+    esp_rmaker_bridge_child_handle_t child = NULL;
+    (void)esp_rmaker_bridge_child_create("sr", "lid-sr", &child);
+    char thing[ESP_RMAKER_THING_NAME_BUFFER_SIZE];
+    snprintf(thing, sizeof(thing), "%s", esp_rmaker_bridge_child_thing_name(child));
+    __br_open_gate();
+    __br_run_register();
+    if (while_registering) {
+        (void)esp_rmaker_bridge_remove_child(child);
+        __br_ack_last_add("failure", error);
+    } else {
+        __br_ack_last_add("failure", error);
+        (void)esp_rmaker_bridge_remove_child(child);
+        bridge_internal_test_run_remove_child("lid-sr");
+    }
+    __br_run_register();
+    int publishes = __br_spy_count;
+    *sent_remove = __br_last_is_remove_of(thing);
+
+    __br_end(node, &saved_impl, TEST_BR_EV_REMOVED);
+    return publishes;
+}
+
+void test_bridge_remove_after_stop_sends_no_cleanup(void)
+{
+    bool after_sent = true;
+    bool during_sent = true;
+    int after = __br_remove_after_add_error("child_suffix_in_use", false, &after_sent);
+    int during = __br_remove_after_add_error("child_suffix_in_use", true, &during_sent);
+
+    /* The thing name belongs to another child, so only the addChild goes out */
+    TEST_ASSERT_EQUAL(1, after);
+    TEST_ASSERT_FALSE(after_sent);
+    TEST_ASSERT_EQUAL(1, during);
+    TEST_ASSERT_FALSE(during_sent);
+}
+
+void test_bridge_remove_after_add_failure_sends_cleanup(void)
+{
+    bool after_sent = false;
+    bool during_sent = false;
+    int after = __br_remove_after_add_error("internal_error", false, &after_sent);
+    int during = __br_remove_after_add_error("internal_error", true, &during_sent);
+
+    /* The cloud may have registered the child, so removeChild follows the addChild */
+    TEST_ASSERT_EQUAL(2, after);
+    TEST_ASSERT_TRUE(after_sent);
+    TEST_ASSERT_EQUAL(2, during);
+    TEST_ASSERT_TRUE(during_sent);
+}
+
+void test_bridge_cleanup_needs_only_the_subscription(void)
+{
+    osal_mqtt_impl_t saved_impl;
+    esp_rmaker_node_t *node = __br_begin(&saved_impl);
+
+    esp_rmaker_bridge_child_handle_t child = NULL;
+    (void)esp_rmaker_bridge_child_create("of", "lid-of", &child);
+    char thing[ESP_RMAKER_THING_NAME_BUFFER_SIZE];
+    snprintf(thing, sizeof(thing), "%s", esp_rmaker_bridge_child_thing_name(child));
+    (void)esp_rmaker_bridge_remove_child(child);
+    bridge_internal_test_run_remove_child("lid-of");
+    __br_run_register();
+    int offline = __br_spy_count;
+    /* Subscription live, but no group: removeChild goes, addChild would not */
+    esp_rmaker_core_subscribed_to_cloud();
+    __br_run_register();
+    int subscribed = __br_spy_count;
+    bool sent_remove = __br_last_is_remove_of(thing);
+
+    __br_end(node, &saved_impl, 0);
+
+    TEST_ASSERT_EQUAL(0, offline);
+    TEST_ASSERT_EQUAL(1, subscribed);
+    TEST_ASSERT_TRUE(sent_remove);
+}
+
+void test_bridge_cleanup_failure_retries_on_group_reply(void)
+{
+    osal_mqtt_impl_t saved_impl;
+    esp_rmaker_node_t *node = __br_begin(&saved_impl);
+
+    esp_rmaker_bridge_child_handle_t child = NULL;
+    (void)esp_rmaker_bridge_child_create("cf", "lid-cf", &child);
+    (void)esp_rmaker_bridge_remove_child(child);
+    bridge_internal_test_run_remove_child("lid-cf");
+    esp_rmaker_core_subscribed_to_cloud();
+    __br_run_register();
+    __br_ack_last("failure");
+    __br_run_register();
+    int parked = __br_spy_count;
+    /* A reconnect brings a self getGroupInfo reply, also with no primary group */
+    bridge_internal_self_group_updated(false);
+    __br_run_register();
+    int after_reply = __br_spy_count;
+
+    __br_end(node, &saved_impl, 0);
+
+    TEST_ASSERT_EQUAL(1, parked);
+    TEST_ASSERT_EQUAL(2, after_reply);
+}
+
+void test_bridge_recreate_drops_queued_cleanup(void)
+{
+    osal_mqtt_impl_t saved_impl;
+    esp_rmaker_node_t *node = __br_begin(&saved_impl);
+
+    esp_rmaker_bridge_child_handle_t child = NULL;
+    (void)esp_rmaker_bridge_child_create("rc", "lid-rc", &child);
+    (void)esp_rmaker_bridge_remove_child(child);
+    bridge_internal_test_run_remove_child("lid-rc");
+    /* The device came back before the bridge was online */
+    esp_rmaker_error_t create_err = esp_rmaker_bridge_child_create("rc", "lid-rc", &child);
+    __br_open_gate();
+    __br_run_register();
+    int publishes = __br_spy_count;
+    char local_id[ESP_RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE] = {0};
+    bool sent_add = __br_spy_field("child_local_id", local_id, sizeof(local_id));
+
+    __br_end(node, &saved_impl, 0);
+
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, create_err);
+    /* Only addChild goes out; no removeChild for the child that came back */
+    TEST_ASSERT_EQUAL(1, publishes);
+    TEST_ASSERT_TRUE(sent_add);
+    TEST_ASSERT_EQUAL_STRING("lid-rc", local_id);
 }
 
 /* Pending state report updates of the node */

@@ -444,7 +444,12 @@ int test_rmaker_neo_all_tests_unity(void)
     RUN_TEST(test_bridge_register_backoff_waits_for_delay);
     RUN_TEST(test_bridge_register_not_associated_waits_for_group);
     RUN_TEST(test_bridge_register_suffix_in_use_stops);
-    RUN_TEST(test_bridge_remove_unregistered_is_local);
+    RUN_TEST(test_bridge_remove_unregistered_sends_cleanup);
+    RUN_TEST(test_bridge_remove_after_stop_sends_no_cleanup);
+    RUN_TEST(test_bridge_remove_after_add_failure_sends_cleanup);
+    RUN_TEST(test_bridge_cleanup_needs_only_the_subscription);
+    RUN_TEST(test_bridge_cleanup_failure_retries_on_group_reply);
+    RUN_TEST(test_bridge_recreate_drops_queued_cleanup);
     RUN_TEST(test_bridge_commit_and_online_wait_for_registration);
     RUN_TEST(test_bridge_register_in_flight_cap);
     RUN_TEST(test_bridge_child_schedules_run_before_registration);

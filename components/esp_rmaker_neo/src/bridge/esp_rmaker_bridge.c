@@ -150,6 +150,25 @@ static bool __register_queued = false;
 static osal_scheduler_task_handle_t __register_timer = NULL;
 
 static void __register_work(void *unused);
+static void __register_kick(void);
+
+typedef enum {
+    __CLEANUP_QUEUED, /**< Waits for the cloud subscription. */
+    __CLEANUP_SENT,   /**< removeChild waits for its bridgeAck. */
+    __CLEANUP_PARKED, /**< Failed; retries on the next self getGroupInfo or after the maximum retry delay. */
+} __cleanup_state_t;
+
+/** removeChild for a child that the node freed before this boot's registration; RAM-only */
+typedef struct __cleanup {
+    struct __cleanup *next;
+    __cleanup_state_t state;
+    osal_tick_type_t parked_ticks;
+    char *thing_name;
+    char *local_id;
+} __cleanup_t;
+
+static __cleanup_t *__cleanups = NULL;
+static size_t __cleanup_count = 0;
 
 #if CONFIG_ESP_RMAKER_NEO_HOST_CTRL
 /** Single registered per-child event observer + its private cookie.
@@ -418,6 +437,7 @@ static char *__compute_child_thing_name(const char *suffix)
 
 esp_rmaker_error_t bridge_to_cloud_publish_add_child(struct esp_rmaker_bridge_child *child);
 esp_rmaker_error_t bridge_to_cloud_publish_remove_child(struct esp_rmaker_bridge_child *child);
+esp_rmaker_error_t bridge_to_cloud_publish_cleanup_remove(const char *thing_name, const char *local_id);
 esp_rmaker_error_t bridge_to_cloud_init(void);
 void bridge_to_cloud_deinit(void);
 void bridge_handle_ack_failure_add(const char *bridge_local_id, const char *child_suffix, const char *error);
@@ -977,6 +997,158 @@ static bool __publish_deferred_remove(struct esp_rmaker_bridge_child *c)
     return false;
 }
 
+/* Cleanup queue **************************************************************/
+
+static __cleanup_t *__cleanup_find_locked(const char *local_id)
+{
+    for (__cleanup_t *e = __cleanups; e; e = e->next) {
+        if (strcmp(e->local_id, local_id) == 0) {
+            return e;
+        }
+    }
+    return NULL;
+}
+
+static void __cleanup_unlink_locked(__cleanup_t *target)
+{
+    for (__cleanup_t **pp = &__cleanups; *pp; pp = &(*pp)->next) {
+        if (*pp == target) {
+            *pp = target->next;
+            free(target->thing_name);
+            free(target->local_id);
+            free(target);
+            __cleanup_count--;
+            return;
+        }
+    }
+}
+
+static void __cleanup_add_locked(const char *thing_name, const char *local_id)
+{
+    if (!thing_name || !local_id || __cleanup_find_locked(local_id)) {
+        return;
+    }
+    if (__cleanup_count >= CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN) {
+        OSAL_LOGW(TAG, "Cleanup queue full; the cloud may keep child %s", thing_name);
+        return;
+    }
+    __cleanup_t *e = OSAL_CALLOC_EXTRAM(1, sizeof(*e));
+    char *thing_dup = OSAL_STRDUP_EXTRAM(thing_name);
+    char *local_dup = OSAL_STRDUP_EXTRAM(local_id);
+    if (!e || !thing_dup || !local_dup) {
+        OSAL_LOGW(TAG, "No memory for the cleanup of child %s; the cloud may keep it", thing_name);
+        free(e);
+        free(thing_dup);
+        free(local_dup);
+        return;
+    }
+    e->state = __CLEANUP_QUEUED;
+    e->thing_name = thing_dup;
+    e->local_id = local_dup;
+    e->next = __cleanups;
+    __cleanups = e;
+    __cleanup_count++;
+}
+
+static void __cleanup_free_all_locked(void)
+{
+    while (__cleanups) {
+        __cleanup_unlink_locked(__cleanups);
+    }
+}
+
+static bool __cleanup_due_locked(const __cleanup_t *e, osal_tick_type_t now, uint32_t *wait_ms)
+{
+    if (e->state == __CLEANUP_QUEUED) {
+        return true;
+    }
+    if (e->state != __CLEANUP_PARKED) {
+        return false;
+    }
+    uint32_t delay_ms = CONFIG_ESP_RMAKER_NEO_BRIDGE_REGISTER_RETRY_MAX_S * 1000;
+    uint32_t gone_ms = osal_ms_from_ticks(now - e->parked_ticks);
+    if (gone_ms >= delay_ms) {
+        return true;
+    }
+    *wait_ms = delay_ms - gone_ms;
+    return false;
+}
+
+static void __cleanup_park(const char *local_id)
+{
+    __lock();
+    __cleanup_t *e = __cleanup_find_locked(local_id);
+    if (e && e->state == __CLEANUP_SENT) {
+        e->state = __CLEANUP_PARKED;
+        e->parked_ticks = osal_task_get_tick_count();
+    }
+    __unlock();
+}
+
+/* Frees a child that the cloud did not register on this boot; an earlier boot may have, so queue a removeChild */
+static const esp_rmaker_node_t *__free_unregistered_locked(struct esp_rmaker_bridge_child *c)
+{
+    /* After a stop error the thing name can belong to another child, which removeChild would remove */
+    if (c->register_hold != ESP_RMAKER_BRIDGE_REGISTER_HOLD_STOP) {
+        __cleanup_add_locked(c->thing_name, c->bridge_local_id);
+    }
+    return __erase_and_free_locked(c);
+}
+
+/* Sends removeChild for the due cleanups, up to the in-flight cap */
+static void __cleanup_send(void)
+{
+    char thing_name[RMAKER_THING_NAME_BUFFER_SIZE];
+    char local_id[RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE];
+    for (;;) {
+        osal_tick_type_t now = osal_task_get_tick_count();
+        size_t sent = 0;
+        __cleanup_t *next = NULL;
+        __lock();
+        for (__cleanup_t *e = __cleanups; e; e = e->next) {
+            uint32_t wait_ms;
+            if (e->state == __CLEANUP_SENT) {
+                sent++;
+            } else if (!next && __cleanup_due_locked(e, now, &wait_ms)) {
+                next = e;
+            }
+        }
+        if (!next || sent >= CONFIG_ESP_RMAKER_NEO_BRIDGE_REGISTER_MAX_IN_FLIGHT) {
+            __unlock();
+            return;
+        }
+        next->state = __CLEANUP_SENT;
+        __event_str(thing_name, sizeof(thing_name), next->thing_name);
+        __event_str(local_id, sizeof(local_id), next->local_id);
+        __unlock();
+        if (bridge_to_cloud_publish_cleanup_remove(thing_name, local_id) != ESP_RMAKER_OK) {
+            OSAL_LOGW(TAG, "Cleanup removeChild publish failed for %s", thing_name);
+            __cleanup_park(local_id);
+            return;
+        }
+    }
+}
+
+/* Called from bridge_events.c when a cleanup removeChild gets its bridgeAck or expires */
+void bridge_handle_cleanup_ack(const char *bridge_local_id, bool ok);
+void bridge_handle_cleanup_ack(const char *bridge_local_id, bool ok)
+{
+    if (!bridge_local_id || !__initialized) {
+        return;
+    }
+    if (!ok) {
+        __cleanup_park(bridge_local_id);
+        return;
+    }
+    __lock();
+    __cleanup_t *e = __cleanup_find_locked(bridge_local_id);
+    if (e && e->state == __CLEANUP_SENT) {
+        __cleanup_unlink_locked(e);
+    }
+    __unlock();
+    __register_kick();
+}
+
 /* Registration ***************************************************************/
 
 /* Queues one registration job; a job already in the queue covers this request too */
@@ -1051,6 +1223,11 @@ static void __register_timer_arm(void)
         (void)__register_ready_locked(&__child_pool[i].child, now, &wait_ms);
         first_ms = wait_ms < first_ms ? wait_ms : first_ms;
     }
+    for (__cleanup_t *e = __cleanups; e; e = e->next) {
+        uint32_t wait_ms = UINT32_MAX;
+        (void)__cleanup_due_locked(e, now, &wait_ms);
+        first_ms = wait_ms < first_ms ? wait_ms : first_ms;
+    }
     __unlock();
     if (first_ms == UINT32_MAX) {
         return;
@@ -1083,7 +1260,13 @@ static void __register_work(void *unused)
 {
     (void)unused;
     __atomic_store_n(&__register_queued, false, __ATOMIC_RELEASE);
-    if (!__initialized || !esp_rmaker_should_do_work() || !__register_gate_open()) {
+    if (!__initialized || !esp_rmaker_should_do_work() || !esp_rmaker_cloud_manager_is_listening()) {
+        return;
+    }
+    /* removeChild needs no group, only the subscription for the bridgeAck */
+    __cleanup_send();
+    if (!__register_gate_open()) {
+        __register_timer_arm();
         return;
     }
     struct esp_rmaker_bridge_child *picked[CONFIG_ESP_RMAKER_NEO_BRIDGE_REGISTER_MAX_IN_FLIGHT];
@@ -1115,12 +1298,17 @@ static void __register_work(void *unused)
 void bridge_internal_self_group_updated(bool has_primary)
 {
     __atomic_store_n(&__self_has_primary, has_primary, __ATOMIC_RELEASE);
-    if (!has_primary || !__initialized) {
+    if (!__initialized) {
         return;
     }
     /* A new connection or group ends the waits and the backoff delays */
     __lock();
-    for (size_t i = 0; i < CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN; i++) {
+    for (__cleanup_t *e = __cleanups; e; e = e->next) {
+        if (e->state == __CLEANUP_PARKED) {
+            e->state = __CLEANUP_QUEUED;
+        }
+    }
+    for (size_t i = 0; has_primary && i < CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN; i++) {
         struct esp_rmaker_bridge_child *c = &__child_pool[i].child;
         if (c->register_hold == ESP_RMAKER_BRIDGE_REGISTER_HOLD_GROUP) {
             c->register_hold = ESP_RMAKER_BRIDGE_REGISTER_HOLD_NONE;
@@ -1220,10 +1408,9 @@ void bridge_handle_ack_failure_add(const char *bridge_local_id, const char *chil
     if (c && c->cloud_state == ESP_RMAKER_BRIDGE_CHILD_REGISTERING) {
         removed = c->state == ESP_RMAKER_BRIDGE_CHILD_STATE_REMOVING;
         failed = !removed;
+        __register_failed_locked(c, err_str);
         if (removed) {
-            gone_node = __erase_and_free_locked(c);
-        } else {
-            __register_failed_locked(c, err_str);
+            gone_node = __free_unregistered_locked(c);
         }
     } else if (c) {
         OSAL_LOGD(TAG, "addChild failure for child not registering (state=%d local_id=%s)",
@@ -1395,6 +1582,7 @@ esp_rmaker_error_t bridge_internal_deinit(void)
     /* Free all live child slots first. The mutex is still alive at this
      * point so the existing free path is safe. */
     __lock();
+    __cleanup_free_all_locked();
     for (size_t i = 0; i < CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN; i++) {
         if (__child_pool[i].in_use) {
             __free_child_locked(&__child_pool[i].child);
@@ -1442,6 +1630,17 @@ esp_rmaker_error_t esp_rmaker_bridge_child_create(const char *child_suffix, cons
     }
 
     __lock();
+    __cleanup_t *cleanup = __cleanup_find_locked(bridge_local_id);
+    if (cleanup && cleanup->state == __CLEANUP_SENT) {
+        __unlock();
+        free(thing_name);
+        OSAL_LOGW(TAG, "create: the removeChild of this bridge_local_id waits for its ack; create again later");
+        return ESP_RMAKER_INVALID_STATE;
+    }
+    if (cleanup) {
+        /* The device came back, so the cloud keeps the child */
+        __cleanup_unlink_locked(cleanup);
+    }
     struct esp_rmaker_bridge_child *known = __find_by_local_id_locked(bridge_local_id);
     if (known) {
         bool waits_remove = known->state == ESP_RMAKER_BRIDGE_CHILD_STATE_REMOVING;
@@ -1534,12 +1733,13 @@ static void __remove_child_task(void *arg)
     bool pending = c && c->state == ESP_RMAKER_BRIDGE_CHILD_STATE_REMOVING;
     bool registered = pending && c->cloud_state == ESP_RMAKER_BRIDGE_CHILD_REGISTERED;
     if (pending && !registered) {
-        gone_node = __erase_and_free_locked(c);
+        gone_node = __free_unregistered_locked(c);
     }
     __unlock();
     if (gone_node) {
         node_config_pending_remove(gone_node);
         __post_removed(NULL, local_id);
+        __register_kick();
     } else if (registered) {
         esp_rmaker_error_t err = esp_rmaker_should_do_work() ? bridge_to_cloud_publish_remove_child(c) : ESP_RMAKER_INVALID_STATE;
         if (err != ESP_RMAKER_OK) {

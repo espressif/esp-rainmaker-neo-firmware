@@ -123,7 +123,7 @@ typedef struct {
  * @brief Event data for ::RMAKER_EVENT_BRIDGE_CHILD_REMOVED.
  */
 typedef struct {
-    char child_thing_name[ESP_RMAKER_THING_NAME_BUFFER_SIZE]; /**< Removed child thing name, or "" if the cloud did not register the child. */
+    char child_thing_name[ESP_RMAKER_THING_NAME_BUFFER_SIZE]; /**< Removed child thing name, or "" if the cloud did not register the child on this boot. */
     char bridge_local_id[ESP_RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE];    /**< Identifier supplied by the bridge. */
 } esp_rmaker_event_bridge_child_removed_t;
 
@@ -206,9 +206,11 @@ esp_rmaker_error_t esp_rmaker_bridge_add_child(
 /**
  * @brief Request removal of a bridged child.
  *
- * Asynchronous. For a child that the cloud did not register, the SDK frees the child
- * locally, sends no ``removeChild`` and posts ``RMAKER_EVENT_BRIDGE_CHILD_REMOVED``
- * with an empty thing name.
+ * Asynchronous. For a child that the cloud did not register on this boot, the SDK frees the
+ * child locally and posts ``RMAKER_EVENT_BRIDGE_CHILD_REMOVED`` with an empty thing name.
+ * An earlier boot may have registered it, so the SDK also sends ``removeChild`` when the
+ * cloud subscription is live. That request is kept in RAM only: a reboot before the
+ * subscription is live loses it, and the cloud keeps the child.
  *
  * For a registered child, the SDK posts ``RMAKER_EVENT_BRIDGE_CHILD_REMOVED``
  * **optimistically**, immediately after the ``removeChild`` cloud

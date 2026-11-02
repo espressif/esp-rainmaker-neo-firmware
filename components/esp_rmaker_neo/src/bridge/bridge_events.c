@@ -62,6 +62,7 @@ extern void bridge_handle_ack_success_add(const char *bridge_local_id, const cha
 extern void bridge_handle_ack_failure_add(const char *bridge_local_id, const char *child_suffix, const char *error);
 extern void bridge_handle_ack_success_remove_by_local_id(const char *bridge_local_id);
 extern void bridge_handle_ack_failure_remove_by_local_id(const char *bridge_local_id, const char *error);
+extern void bridge_handle_cleanup_ack(const char *bridge_local_id, bool ok);
 
 /* Pending request table *****************************************************
  *
@@ -98,6 +99,7 @@ typedef struct {
         } add;
         struct {
             char child_thing_name[RMAKER_THING_NAME_BUFFER_SIZE];
+            bool cleanup; /**< The node freed the child before the cloud registered it on this boot. */
         } remove;
     } u;
     osal_tick_type_t inserted_ticks;  /**< Monotonic; wall time jumps at SNTP sync. */
@@ -173,6 +175,8 @@ void bridge_to_cloud_expire_pending(osal_tick_type_t now_ticks)
         /* An expired remove needs no event: REMOVED was already posted at publish time. */
         if (e.kind == __PEND_KIND_ADD) {
             bridge_handle_ack_failure_add(e.bridge_local_id, e.u.add.child_suffix, "timeout");
+        } else if (e.u.remove.cleanup) {
+            bridge_handle_cleanup_ack(e.bridge_local_id, false);
         }
     }
 }
@@ -243,7 +247,8 @@ static esp_rmaker_error_t __pend_register_add(const char *request_id, const char
     return ESP_RMAKER_OK;
 }
 
-static esp_rmaker_error_t __pend_register_remove(const char *request_id, const char *bridge_local_id, const char *child_thing_name)
+static esp_rmaker_error_t __pend_register_remove(const char *request_id, const char *bridge_local_id,
+        const char *child_thing_name, bool cleanup)
 {
     if (!__pending_mutex || !request_id || !bridge_local_id || !child_thing_name) {
         return ESP_RMAKER_INVALID_ARG;
@@ -270,6 +275,7 @@ static esp_rmaker_error_t __pend_register_remove(const char *request_id, const c
     snprintf(e->request_id, sizeof(e->request_id), "%s", request_id);
     snprintf(e->bridge_local_id, sizeof(e->bridge_local_id), "%s", bridge_local_id);
     snprintf(e->u.remove.child_thing_name, sizeof(e->u.remove.child_thing_name), "%s", child_thing_name);
+    e->u.remove.cleanup = cleanup;
     e->inserted_ticks = osal_task_get_tick_count();
     __punlock();
     return ESP_RMAKER_OK;
@@ -442,6 +448,39 @@ esp_rmaker_error_t bridge_to_cloud_publish_add_child(struct esp_rmaker_bridge_ch
     return err;
 }
 
+/* Registers the pending entry and publishes removeChild for thing_name */
+static esp_rmaker_error_t __publish_remove(const char *thing_name, const char *local_id, bool cleanup)
+{
+    char request_id[RMAKER_BRIDGE_REQUEST_ID_BUF_SIZE];
+    __make_short_request_id(request_id);
+
+    esp_rmaker_error_t err = __pend_register_remove(request_id, local_id, thing_name, cleanup);
+    if (err != ESP_RMAKER_OK) {
+        return err;
+    }
+    char *payload = __build_remove_child_payload(request_id, thing_name);
+    if (!payload) {
+        __pend_drop_by_request_id(request_id);
+        return ESP_RMAKER_NO_MEM;
+    }
+    esp_rmaker_cloud_event_t event;
+    esp_rmaker_cloud_event_removeChild(&event, payload);
+    err = esp_rmaker_cloud_manager_send_bridge(&event, 1, MQTT_CHANNEL_SUB_CLOUD_MANAGER_BRIDGE_REMOVE_CHILD);
+    free(payload);
+    if (err != ESP_RMAKER_OK) {
+        __pend_drop_by_request_id(request_id);
+    }
+    return err;
+}
+
+esp_rmaker_error_t bridge_to_cloud_publish_cleanup_remove(const char *thing_name, const char *local_id)
+{
+    if (!thing_name || !local_id) {
+        return ESP_RMAKER_INVALID_ARG;
+    }
+    return __publish_remove(thing_name, local_id, true);
+}
+
 esp_rmaker_error_t bridge_to_cloud_publish_remove_child(struct esp_rmaker_bridge_child *child)
 {
     if (!child) {
@@ -457,27 +496,7 @@ esp_rmaker_error_t bridge_to_cloud_publish_remove_child(struct esp_rmaker_bridge
         return ESP_RMAKER_INVALID_STATE;
     }
 
-    char request_id[RMAKER_BRIDGE_REQUEST_ID_BUF_SIZE];
-    __make_short_request_id(request_id);
-
-    esp_rmaker_error_t reg_err = __pend_register_remove(request_id, local_id, thing_name);
-    if (reg_err != ESP_RMAKER_OK) {
-        free(thing_name); free(local_id);
-        return reg_err;
-    }
-
-    char *payload = __build_remove_child_payload(request_id, thing_name);
-    if (!payload) {
-        __pend_drop_by_request_id(request_id);
-        free(thing_name); free(local_id);
-        return ESP_RMAKER_NO_MEM;
-    }
-
-    esp_rmaker_cloud_event_t event;
-    esp_rmaker_cloud_event_removeChild(&event, payload);
-    esp_rmaker_error_t err = esp_rmaker_cloud_manager_send_bridge(&event, 1, MQTT_CHANNEL_SUB_CLOUD_MANAGER_BRIDGE_REMOVE_CHILD);
-    free(payload);
-
+    esp_rmaker_error_t err = __publish_remove(thing_name, local_id, false);
     if (err == ESP_RMAKER_OK) {
         /* Optimistic: drop the registry entry and fire the REMOVED
          * event immediately. The cloud's bridgeAck is correlated
@@ -486,8 +505,6 @@ esp_rmaker_error_t bridge_to_cloud_publish_remove_child(struct esp_rmaker_bridge
          * ::RMAKER_EVENT_BRIDGE_CHILD_REMOVE_FAILED (the app must
          * reconcile because the local REMOVED was already fired). */
         bridge_handle_ack_success_remove_by_local_id(local_id);
-    } else {
-        __pend_drop_by_request_id(request_id);
     }
     free(thing_name); free(local_id);
     return err;
@@ -545,7 +562,11 @@ esp_rmaker_error_t bridge_internal_dispatch_from_cloud_event(const char *event_n
         break;
     }
     case __PEND_KIND_REMOVE:
-        if (!ok) {
+        if (entry.u.remove.cleanup) {
+            OSAL_LOGI(TAG, "removeChild cleanup ack (request_id=%s thing=%s status=%s)",
+                      request_id, entry.u.remove.child_thing_name, status);
+            bridge_handle_cleanup_ack(entry.bridge_local_id, ok);
+        } else if (!ok) {
             OSAL_LOGW(TAG, "removeChild failed (request_id=%s local_id=%s thing=%s error='%s'); local teardown already fired",
                       request_id, entry.bridge_local_id, entry.u.remove.child_thing_name, error_buf);
             bridge_handle_ack_failure_remove_by_local_id(entry.bridge_local_id, error_buf);
