@@ -6,7 +6,7 @@
 
 /**
  * @file bridge.h
- * @brief Bridge-protocol size constants (request_id, child_suffix,
+ * @brief Bridge-protocol size constants (request_id, child identity hash,
  *        bridge_local_id).
  *
  * Centralised so the bridge-events publisher, the bridgeAck dispatcher
@@ -21,6 +21,7 @@
 #include <assert.h>
 
 #include "esp_rmaker_bridge.h"
+#include "constants/nvs.h"
 
 /* Request ID correlator *********************************************************/
 
@@ -43,10 +44,33 @@
 _Static_assert((RMAKER_BRIDGE_REQUEST_ID_LEN % 2) == 0,
                "RMAKER_BRIDGE_REQUEST_ID_LEN must be even (hex pairs)");
 
-/* Child suffix and bridge-local identifier ***********************************/
+/* Child identity hash and bridge-local identifier ****************************/
 
-#define RMAKER_BRIDGE_CHILD_SUFFIX_LEN_MAX   ESP_RMAKER_BRIDGE_CHILD_SUFFIX_LEN_MAX
-#define RMAKER_BRIDGE_CHILD_SUFFIX_BUF_SIZE  ESP_RMAKER_BRIDGE_CHILD_SUFFIX_BUF_SIZE
+/**
+ * @brief Length of the child identity hash: the first 7 bytes of
+ *        ``SHA-256(bridge_local_id)``, as lowercase hex.
+ *
+ * The hash is the thing name suffix and the NVS key of the child.
+ */
+#define RMAKER_BRIDGE_IDENTITY_HASH_LEN      14
+
+/**
+ * @brief Buffer size for a NUL-terminated child identity hash.
+ */
+#define RMAKER_BRIDGE_IDENTITY_HASH_BUF_SIZE (RMAKER_BRIDGE_IDENTITY_HASH_LEN + 1)
+
+/**
+ * @brief Maximum length of the thing name suffix that the cloud accepts.
+ */
+#define RMAKER_BRIDGE_CHILD_SUFFIX_LEN_MAX   32
+
+_Static_assert((RMAKER_BRIDGE_IDENTITY_HASH_LEN % 2) == 0,
+               "RMAKER_BRIDGE_IDENTITY_HASH_LEN must be even (hex pairs)");
+_Static_assert(RMAKER_BRIDGE_IDENTITY_HASH_LEN <= RMAKER_NVS_KEY_LEN_MAX,
+               "The identity hash is also an NVS key");
+_Static_assert(RMAKER_BRIDGE_IDENTITY_HASH_LEN <= RMAKER_BRIDGE_CHILD_SUFFIX_LEN_MAX,
+               "The identity hash is also the thing name suffix");
+
 #define RMAKER_BRIDGE_LOCAL_ID_LEN_MAX       ESP_RMAKER_BRIDGE_LOCAL_ID_LEN_MAX
 #define RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE      ESP_RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE
 #define RMAKER_BRIDGE_ERROR_BUF_SIZE         ESP_RMAKER_BRIDGE_ERROR_BUF_SIZE

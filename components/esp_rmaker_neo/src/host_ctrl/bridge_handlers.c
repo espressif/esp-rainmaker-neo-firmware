@@ -292,16 +292,15 @@ static void __on_bridge_child_event(esp_rmaker_bridge_child_handle_t child,
 
 static void __handle_add_child(uint8_t *payload, size_t payload_length)
 {
-    /* Format: <suffix>|<bridge_local_id>|<timeout_ms>| */
-    char *d[3];
-    if (!esp_rmaker_host_ctrl_find_and_nullify_delimiters(payload, payload_length, d, 3)) {
+    /* Format: <bridge_local_id>|<timeout_ms>| */
+    char *d[2];
+    if (!esp_rmaker_host_ctrl_find_and_nullify_delimiters(payload, payload_length, d, 2)) {
         OSAL_LOGE(TAG, "add_child: invalid delimiter count");
         esp_rmaker_host_ctrl_send_response(RMAKER_HOST_CTRL_RESPONSE_CHAR_INVALID);
         return;
     }
-    const char *suffix   = (const char *)payload;
-    const char *local_id = d[0] + 1;
-    int timeout_ms = atoi(d[1] + 1);
+    const char *local_id = (const char *)payload;
+    int timeout_ms = atoi(d[0] + 1);
     if (timeout_ms <= 0 || timeout_ms > BRIDGE_HOST_CTRL_WAIT_MAX_MS) {
         esp_rmaker_host_ctrl_send_response(RMAKER_HOST_CTRL_RESPONSE_CHAR_INVALID);
         return;
@@ -309,7 +308,7 @@ static void __handle_add_child(uint8_t *payload, size_t payload_length)
 
     __init_once();
 
-    esp_rmaker_error_t err = esp_rmaker_bridge_add_child(suffix, local_id);
+    esp_rmaker_error_t err = esp_rmaker_bridge_add_child(local_id);
     if (err != ESP_RMAKER_OK) {
         OSAL_LOGE(TAG, "esp_rmaker_bridge_add_child failed: %d", (int)err);
         esp_rmaker_host_ctrl_send_response(RMAKER_HOST_CTRL_RESPONSE_CHAR_ERROR);
@@ -386,19 +385,18 @@ static void __handle_add_child(uint8_t *payload, size_t payload_length)
  * per child is the wall-time bottleneck. */
 static void __handle_add_child_no_ack(uint8_t *payload, size_t payload_length)
 {
-    /* Format: <suffix>|<bridge_local_id>| */
-    char *d[2];
-    if (!esp_rmaker_host_ctrl_find_and_nullify_delimiters(payload, payload_length, d, 2)) {
+    /* Format: <bridge_local_id>| */
+    char *d[1];
+    if (!esp_rmaker_host_ctrl_find_and_nullify_delimiters(payload, payload_length, d, 1)) {
         OSAL_LOGE(TAG, "add_child_no_ack: invalid delimiter count");
         esp_rmaker_host_ctrl_send_response(RMAKER_HOST_CTRL_RESPONSE_CHAR_INVALID);
         return;
     }
-    const char *suffix   = (const char *)payload;
-    const char *local_id = d[0] + 1;
+    const char *local_id = (const char *)payload;
 
     __init_once();
 
-    esp_rmaker_error_t err = esp_rmaker_bridge_add_child(suffix, local_id);
+    esp_rmaker_error_t err = esp_rmaker_bridge_add_child(local_id);
     if (err != ESP_RMAKER_OK) {
         OSAL_LOGE(TAG, "esp_rmaker_bridge_add_child failed: %d", (int)err);
         esp_rmaker_host_ctrl_send_response(RMAKER_HOST_CTRL_RESPONSE_CHAR_ERROR);

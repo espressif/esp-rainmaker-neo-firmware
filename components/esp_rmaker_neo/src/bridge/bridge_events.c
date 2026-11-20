@@ -58,8 +58,8 @@ static const char *TAG = "rmng_br_events";
 /* Cross-module helpers from bridge.c */
 extern void bridge_internal_lock(void);
 extern void bridge_internal_unlock(void);
-extern void bridge_handle_ack_success_add(const char *bridge_local_id, const char *child_suffix, const char *child_thing_name);
-extern void bridge_handle_ack_failure_add(const char *bridge_local_id, const char *child_suffix, const char *error);
+extern void bridge_handle_ack_success_add(const char *bridge_local_id, const char *child_thing_name);
+extern void bridge_handle_ack_failure_add(const char *bridge_local_id, const char *error);
 extern void bridge_handle_ack_success_remove_by_local_id(const char *bridge_local_id);
 extern void bridge_handle_ack_failure_remove_by_local_id(const char *bridge_local_id, const char *error);
 extern void bridge_handle_cleanup_ack(const char *bridge_local_id, bool ok);
@@ -94,9 +94,6 @@ typedef struct {
     char request_id[RMAKER_BRIDGE_REQUEST_ID_BUF_SIZE];
     char bridge_local_id[RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE];
     union {
-        struct {
-            char child_suffix[RMAKER_BRIDGE_CHILD_SUFFIX_BUF_SIZE];
-        } add;
         struct {
             char child_thing_name[RMAKER_THING_NAME_BUFFER_SIZE];
             bool cleanup; /**< The node freed the child before the cloud registered it on this boot. */
@@ -174,7 +171,7 @@ void bridge_to_cloud_expire_pending(osal_tick_type_t now_ticks)
                   e.request_id, e.bridge_local_id, __PEND_EXPIRY_S);
         /* An expired remove needs no event: REMOVED was already posted at publish time. */
         if (e.kind == __PEND_KIND_ADD) {
-            bridge_handle_ack_failure_add(e.bridge_local_id, e.u.add.child_suffix, "timeout");
+            bridge_handle_ack_failure_add(e.bridge_local_id, "timeout");
         } else if (e.u.remove.cleanup) {
             bridge_handle_cleanup_ack(e.bridge_local_id, false);
         }
@@ -215,9 +212,9 @@ static void __sweep_timer_arm(void)
     }
 }
 
-static esp_rmaker_error_t __pend_register_add(const char *request_id, const char *bridge_local_id, const char *child_suffix)
+static esp_rmaker_error_t __pend_register_add(const char *request_id, const char *bridge_local_id)
 {
-    if (!__pending_mutex || !request_id || !bridge_local_id || !child_suffix) {
+    if (!__pending_mutex || !request_id || !bridge_local_id) {
         return ESP_RMAKER_INVALID_ARG;
     }
     bridge_to_cloud_expire_pending(osal_task_get_tick_count());
@@ -241,7 +238,6 @@ static esp_rmaker_error_t __pend_register_add(const char *request_id, const char
     e->kind = __PEND_KIND_ADD;
     snprintf(e->request_id, sizeof(e->request_id), "%s", request_id);
     snprintf(e->bridge_local_id, sizeof(e->bridge_local_id), "%s", bridge_local_id);
-    snprintf(e->u.add.child_suffix, sizeof(e->u.add.child_suffix), "%s", child_suffix);
     e->inserted_ticks = osal_task_get_tick_count();
     __punlock();
     return ESP_RMAKER_OK;
@@ -410,7 +406,7 @@ esp_rmaker_error_t bridge_to_cloud_publish_add_child(struct esp_rmaker_bridge_ch
     }
 
     bridge_internal_lock();
-    char *suffix = child->child_suffix ? OSAL_STRDUP_EXTRAM(child->child_suffix) : NULL;
+    char *suffix = OSAL_STRDUP_EXTRAM(child->identity_hash);
     char *local_id = child->bridge_local_id ? OSAL_STRDUP_EXTRAM(child->bridge_local_id) : NULL;
     bridge_internal_unlock();
     if (!suffix || !local_id) {
@@ -423,7 +419,7 @@ esp_rmaker_error_t bridge_to_cloud_publish_add_child(struct esp_rmaker_bridge_ch
 
     /* Register pending entry BEFORE publish so the inbound ack can never
      * arrive before the entry exists. */
-    esp_rmaker_error_t reg_err = __pend_register_add(request_id, local_id, suffix);
+    esp_rmaker_error_t reg_err = __pend_register_add(request_id, local_id);
     if (reg_err != ESP_RMAKER_OK) {
         free(suffix); free(local_id);
         return reg_err;
@@ -547,18 +543,18 @@ esp_rmaker_error_t bridge_internal_dispatch_from_cloud_event(const char *event_n
     switch (entry.kind) {
     case __PEND_KIND_ADD: {
         if (!ok) {
-            OSAL_LOGW(TAG, "addChild failed (request_id=%s local_id=%s suffix=%s error='%s')",
-                      request_id, entry.bridge_local_id, entry.u.add.child_suffix, error_buf);
-            bridge_handle_ack_failure_add(entry.bridge_local_id, entry.u.add.child_suffix, error_buf);
+            OSAL_LOGW(TAG, "addChild failed (request_id=%s local_id=%s error='%s')",
+                      request_id, entry.bridge_local_id, error_buf);
+            bridge_handle_ack_failure_add(entry.bridge_local_id, error_buf);
             return ESP_RMAKER_OK;
         }
         char child_thing_name[RMAKER_THING_NAME_BUFFER_SIZE] = {0};
         if (json_obj_get_string(p_jctx, "child_node_id", child_thing_name, sizeof(child_thing_name)) != 0) {
             OSAL_LOGW(TAG, "addChild bridgeAck success missing child_node_id (request_id=%s)", request_id);
-            bridge_handle_ack_failure_add(entry.bridge_local_id, entry.u.add.child_suffix, "missing child_node_id");
+            bridge_handle_ack_failure_add(entry.bridge_local_id, "missing child_node_id");
             return ESP_RMAKER_OK;
         }
-        bridge_handle_ack_success_add(entry.bridge_local_id, entry.u.add.child_suffix, child_thing_name);
+        bridge_handle_ack_success_add(entry.bridge_local_id, child_thing_name);
         break;
     }
     case __PEND_KIND_REMOVE:

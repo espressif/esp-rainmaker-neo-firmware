@@ -34,20 +34,19 @@ class CommandBridgeAddChild(_BridgeCommandBase):
 
     sub_char_attr = "bridge_sub_add_child"
 
-    def __init__(self, child_suffix: str, bridge_local_id: str, timeout_ms: int):
-        self.child_suffix = child_suffix
+    def __init__(self, bridge_local_id: str, timeout_ms: int):
         self.bridge_local_id = bridge_local_id
         self.timeout_ms = timeout_ms
 
     def build(self, protocol: CommunicationProtocol) -> str:
         d = protocol.delimiter_char or "|"
-        parts = [self.child_suffix, self.bridge_local_id, str(self.timeout_ms), ""]
+        parts = [self.bridge_local_id, str(self.timeout_ms), ""]
         return self._prefix(protocol) + d.join(parts)
 
     def log(self, protocol: CommunicationProtocol) -> None:
         print(
-            f"-> Command: Bridge add_child suffix={ColorFormatter.ok_cyan(self.child_suffix)} "
-            f"local_id={ColorFormatter.ok_cyan(self.bridge_local_id)} timeout_ms={self.timeout_ms}"
+            f"-> Command: Bridge add_child local_id={ColorFormatter.ok_cyan(self.bridge_local_id)} "
+            f"timeout_ms={self.timeout_ms}"
         )
 
 
@@ -57,19 +56,17 @@ class CommandBridgeAddChildNoAck(_BridgeCommandBase):
 
     sub_char_attr = "bridge_sub_add_child_no_ack"
 
-    def __init__(self, child_suffix: str, bridge_local_id: str):
-        self.child_suffix = child_suffix
+    def __init__(self, bridge_local_id: str):
         self.bridge_local_id = bridge_local_id
 
     def build(self, protocol: CommunicationProtocol) -> str:
         d = protocol.delimiter_char or "|"
-        parts = [self.child_suffix, self.bridge_local_id, ""]
+        parts = [self.bridge_local_id, ""]
         return self._prefix(protocol) + d.join(parts)
 
     def log(self, protocol: CommunicationProtocol) -> None:
         print(
-            f"-> Command: Bridge add_child_no_ack suffix={ColorFormatter.ok_cyan(self.child_suffix)} "
-            f"local_id={ColorFormatter.ok_cyan(self.bridge_local_id)}"
+            f"-> Command: Bridge add_child_no_ack local_id={ColorFormatter.ok_cyan(self.bridge_local_id)}"
         )
 
 

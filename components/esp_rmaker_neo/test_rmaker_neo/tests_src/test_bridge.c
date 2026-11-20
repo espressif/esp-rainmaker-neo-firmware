@@ -148,28 +148,20 @@ void test_bridge_topic_child_shadow_updates(void)
     TEST_ASSERT_EQUAL_STRING("$aws/things/br--A/shadow/name/iparams/update", buf);
 }
 
-/* Suffix validator **********************************************************/
+/* Identity hash *************************************************************/
 
-void test_bridge_suffix_validator(void)
+void test_bridge_identity_hash(void)
 {
-    /* Accepted forms. */
-    TEST_ASSERT_TRUE(bridge_internal_valid_suffix("A"));
-    TEST_ASSERT_TRUE(bridge_internal_valid_suffix("a"));
-    TEST_ASSERT_TRUE(bridge_internal_valid_suffix("0"));
-    TEST_ASSERT_TRUE(bridge_internal_valid_suffix("abc_123"));
-    TEST_ASSERT_TRUE(bridge_internal_valid_suffix("UPPER_lower_0123456789"));
-    /* 32 chars exactly. */
-    TEST_ASSERT_TRUE(bridge_internal_valid_suffix("01234567890123456789012345678901"));
+    char hash[RMAKER_BRIDGE_IDENTITY_HASH_BUF_SIZE];
+    /* Expected values are the first 14 hex chars of sha256(local_id) */
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, bridge_internal_compute_identity_hash("0x00124b0001a2b3c4", hash, sizeof(hash)));
+    TEST_ASSERT_EQUAL_STRING("47bf53a34d5e71", hash);
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, bridge_internal_compute_identity_hash("lid-cr", hash, sizeof(hash)));
+    TEST_ASSERT_EQUAL_STRING("664442019e5a63", hash);
 
-    /* Rejected. */
-    TEST_ASSERT_FALSE(bridge_internal_valid_suffix(NULL));
-    TEST_ASSERT_FALSE(bridge_internal_valid_suffix(""));
-    TEST_ASSERT_FALSE(bridge_internal_valid_suffix("has-hyphen")); /* hyphen disallowed */
-    TEST_ASSERT_FALSE(bridge_internal_valid_suffix("has.dot"));
-    TEST_ASSERT_FALSE(bridge_internal_valid_suffix("has space"));
-    TEST_ASSERT_FALSE(bridge_internal_valid_suffix("has/slash"));
-    /* 33 chars too long. */
-    TEST_ASSERT_FALSE(bridge_internal_valid_suffix("012345678901234567890123456789012"));
+    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG, bridge_internal_compute_identity_hash(NULL, hash, sizeof(hash)));
+    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG, bridge_internal_compute_identity_hash("", hash, sizeof(hash)));
+    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG, bridge_internal_compute_identity_hash("lid", hash, sizeof(hash) - 1));
 }
 
 /* Topic parsers *************************************************************/
@@ -241,7 +233,7 @@ void test_bridge_public_api_arg_validation(void)
 
     /* Without init, public API must reject. */
     TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_STATE,
-                      esp_rmaker_bridge_add_child("A", "id-1"));
+                      esp_rmaker_bridge_add_child("id-1"));
     TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_STATE,
                       esp_rmaker_bridge_remove_child(NULL));
     TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_STATE,
@@ -251,24 +243,18 @@ void test_bridge_public_api_arg_validation(void)
     TEST_ASSERT_EQUAL(ESP_RMAKER_OK, bridge_internal_init());
     TEST_ASSERT_EQUAL(ESP_RMAKER_OK, bridge_internal_init());
 
-    /* Bad suffix / local_id rejected without attempting publish. */
+    /* Bad local_id rejected without attempting publish. */
     TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG,
-                      esp_rmaker_bridge_add_child(NULL, "id"));
+                      esp_rmaker_bridge_add_child(NULL));
     TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG,
-                      esp_rmaker_bridge_add_child("", "id"));
-    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG,
-                      esp_rmaker_bridge_add_child("bad-hyphen", "id"));
-    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG,
-                      esp_rmaker_bridge_add_child("A", NULL));
-    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG,
-                      esp_rmaker_bridge_add_child("A", ""));
+                      esp_rmaker_bridge_add_child(""));
 
     /* A local_id longer than an event field can hold is rejected. */
     char long_id[ESP_RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE + 1];
     memset(long_id, 'x', sizeof(long_id) - 1);
     long_id[sizeof(long_id) - 1] = '\0';
     TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG,
-                      esp_rmaker_bridge_add_child("A", long_id));
+                      esp_rmaker_bridge_add_child(long_id));
 
     /* remove_child on NULL handle. */
     TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG,
@@ -285,7 +271,7 @@ void test_bridge_public_api_arg_validation(void)
     TEST_ASSERT_EQUAL(ESP_RMAKER_BRIDGE_CHILD_UNREGISTERED, esp_rmaker_bridge_child_get_cloud_state(NULL));
 
     /* create needs an output handle. */
-    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG, esp_rmaker_bridge_child_create("A", "id", NULL));
+    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG, esp_rmaker_bridge_child_create("id", NULL));
 
     osal_event_loop_delete_default();
 }
@@ -415,7 +401,7 @@ void test_bridge_removed_event_carries_strings(void)
     esp_rmaker_config_t config = { .enable_time_sync = false };
     esp_rmaker_node_t *node = esp_rmaker_node_init(&config, "tnode", "ttype");
     TEST_ASSERT_NOT_NULL(node);
-    esp_rmaker_bridge_child_handle_t child = bridge_internal_test_seed_child("ev", "lid-ev", "parent--ev");
+    esp_rmaker_bridge_child_handle_t child = bridge_internal_test_seed_child("lid-ev", "parent--ev");
     TEST_ASSERT_NOT_NULL(child);
 
     __br_events = osal_event_group_create();
@@ -523,7 +509,7 @@ static void __br_remove_during_pending_add(const char *ack_status, __br_remove_p
 
     char request_id[32] = {0};
     char thing_name[128] = {0};
-    r->add_err = esp_rmaker_bridge_add_child("rp", "lid-rp");
+    r->add_err = esp_rmaker_bridge_add_child("lid-rp");
     __br_open_gate();
     __br_run_register();
     r->got_request_id = __br_spy_request_id(request_id, sizeof(request_id));
@@ -612,7 +598,7 @@ static void __br_add_then_expire(bool remove_first, __br_expiry_result_t *r)
     osal_mqtt_impl_t saved_impl;
     esp_rmaker_node_t *node = __br_begin(&saved_impl);
 
-    r->add_err = esp_rmaker_bridge_add_child("to", "lid-to");
+    r->add_err = esp_rmaker_bridge_add_child("lid-to");
     __br_open_gate();
     __br_run_register();
     if (remove_first) {
@@ -651,7 +637,6 @@ void test_bridge_pending_add_expires_with_timeout(void)
     TEST_ASSERT_TRUE(r.bits & TEST_BR_EV_ADD_FAILED);
     TEST_ASSERT_FALSE(r.bits & TEST_BR_EV_REMOVED);
     TEST_ASSERT_EQUAL_STRING("lid-to", r.failed.bridge_local_id);
-    TEST_ASSERT_EQUAL_STRING("to", r.failed.child_suffix);
     TEST_ASSERT_EQUAL_STRING("timeout", r.failed.error);
 }
 
@@ -683,15 +668,17 @@ void test_bridge_create_without_cloud(void)
     esp_rmaker_bridge_child_handle_t child = NULL;
     esp_rmaker_bridge_child_handle_t again = NULL;
     esp_rmaker_bridge_child_handle_t other = NULL;
-    esp_rmaker_error_t create_err = esp_rmaker_bridge_child_create("cr", "lid-cr", &child);
+    esp_rmaker_error_t create_err = esp_rmaker_bridge_child_create("lid-cr", &child);
     char thing[ESP_RMAKER_THING_NAME_BUFFER_SIZE] = {0};
     snprintf(thing, sizeof(thing), "%s", esp_rmaker_bridge_child_thing_name(child) ? esp_rmaker_bridge_child_thing_name(child) : "");
     bool has_node = esp_rmaker_bridge_child_node(child) != NULL;
     esp_rmaker_bridge_child_cloud_state_t state = esp_rmaker_bridge_child_get_cloud_state(child);
     bool found = esp_rmaker_bridge_child_find("lid-cr") == child;
-    esp_rmaker_error_t again_err = esp_rmaker_bridge_child_create("cr", "lid-cr", &again);
-    esp_rmaker_error_t add_err = esp_rmaker_bridge_add_child("cr", "lid-cr");
-    esp_rmaker_error_t dup_suffix_err = esp_rmaker_bridge_child_create("cr", "lid-other", &other);
+    esp_rmaker_error_t again_err = esp_rmaker_bridge_child_create("lid-cr", &again);
+    esp_rmaker_error_t add_err = esp_rmaker_bridge_add_child("lid-cr");
+    esp_rmaker_error_t other_err = esp_rmaker_bridge_child_create("lid-other", &other);
+    char other_thing[ESP_RMAKER_THING_NAME_BUFFER_SIZE] = {0};
+    snprintf(other_thing, sizeof(other_thing), "%s", esp_rmaker_bridge_child_thing_name(other) ? esp_rmaker_bridge_child_thing_name(other) : "");
     __br_run_register();
     int publishes = __br_spy_count;
 
@@ -699,16 +686,18 @@ void test_bridge_create_without_cloud(void)
 
     TEST_ASSERT_EQUAL(ESP_RMAKER_OK, create_err);
     TEST_ASSERT_NOT_NULL(child);
-    TEST_ASSERT_NOT_NULL(strstr(thing, "--cr"));
-    TEST_ASSERT_EQUAL_STRING("--cr", thing + strlen(thing) - strlen("--cr"));
+    /* The suffix is the identity hash of "lid-cr" */
+    TEST_ASSERT_TRUE(strlen(thing) > strlen("--664442019e5a63"));
+    TEST_ASSERT_EQUAL_STRING("--664442019e5a63", thing + strlen(thing) - strlen("--664442019e5a63"));
     TEST_ASSERT_TRUE(has_node);
     TEST_ASSERT_EQUAL(ESP_RMAKER_BRIDGE_CHILD_UNREGISTERED, state);
     TEST_ASSERT_TRUE(found);
     TEST_ASSERT_EQUAL(ESP_RMAKER_ALREADY_EXISTS, again_err);
     TEST_ASSERT_EQUAL_PTR(child, again);
     TEST_ASSERT_EQUAL(ESP_RMAKER_OK, add_err);
-    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG, dup_suffix_err);
-    TEST_ASSERT_NULL(other);
+    /* Another local ID gets another thing name */
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, other_err);
+    TEST_ASSERT_EQUAL_STRING("--f743749e576e07", other_thing + strlen(other_thing) - strlen("--f743749e576e07"));
     /* No cloud subscription and no group, so no addChild. */
     TEST_ASSERT_EQUAL(0, publishes);
 }
@@ -719,7 +708,7 @@ void test_bridge_register_waits_for_gate(void)
     esp_rmaker_node_t *node = __br_begin(&saved_impl);
 
     esp_rmaker_bridge_child_handle_t child = NULL;
-    esp_rmaker_error_t create_err = esp_rmaker_bridge_child_create("gt", "lid-gt", &child);
+    esp_rmaker_error_t create_err = esp_rmaker_bridge_child_create("lid-gt", &child);
     __br_run_register();
     int no_cloud = __br_spy_count;
     esp_rmaker_core_subscribed_to_cloud();
@@ -769,7 +758,7 @@ static void __br_register_error(const char *error, void (*release)(void), __br_e
     esp_rmaker_node_t *node = __br_begin(&saved_impl);
 
     esp_rmaker_bridge_child_handle_t child = NULL;
-    (void)esp_rmaker_bridge_child_create("er", "lid-er", &child);
+    (void)esp_rmaker_bridge_child_create("lid-er", &child);
     __br_open_gate();
     __br_run_register();
     r->first = __br_spy_count;
@@ -798,7 +787,7 @@ static void __br_release_group(void)
 static void __br_release_create(void)
 {
     esp_rmaker_bridge_child_handle_t child = NULL;
-    (void)esp_rmaker_bridge_child_create("er", "lid-er", &child);
+    (void)esp_rmaker_bridge_child_create("lid-er", &child);
 }
 
 void test_bridge_register_backoff_error_retries(void)
@@ -821,7 +810,7 @@ void test_bridge_register_backoff_waits_for_delay(void)
     esp_rmaker_node_t *node = __br_begin(&saved_impl);
 
     esp_rmaker_bridge_child_handle_t child = NULL;
-    (void)esp_rmaker_bridge_child_create("bo", "lid-bo", &child);
+    (void)esp_rmaker_bridge_child_create("lid-bo", &child);
     __br_open_gate();
     __br_run_register();
     __br_ack_last_add("failure", "thing_create_failed");
@@ -895,11 +884,11 @@ void test_bridge_remove_unregistered_sends_cleanup(void)
 
     esp_rmaker_bridge_child_handle_t child = NULL;
     esp_rmaker_bridge_child_handle_t again = NULL;
-    (void)esp_rmaker_bridge_child_create("rm", "lid-rm", &child);
+    (void)esp_rmaker_bridge_child_create("lid-rm", &child);
     char thing[ESP_RMAKER_THING_NAME_BUFFER_SIZE];
     snprintf(thing, sizeof(thing), "%s", esp_rmaker_bridge_child_thing_name(child));
     esp_rmaker_error_t remove_err = esp_rmaker_bridge_remove_child(child);
-    esp_rmaker_error_t create_while_removing = esp_rmaker_bridge_child_create("rm", "lid-rm", &again);
+    esp_rmaker_error_t create_while_removing = esp_rmaker_bridge_child_create("lid-rm", &again);
     bridge_internal_test_run_remove_child("lid-rm");
     bool gone = esp_rmaker_bridge_child_find("lid-rm") == NULL;
     int publishes_at_remove = __br_spy_count;
@@ -908,9 +897,9 @@ void test_bridge_remove_unregistered_sends_cleanup(void)
     __br_run_register();
     int publishes_online = __br_spy_count;
     bool sent_remove = __br_last_is_remove_of(thing);
-    esp_rmaker_error_t create_while_sent = esp_rmaker_bridge_child_create("rm", "lid-rm", &again);
+    esp_rmaker_error_t create_while_sent = esp_rmaker_bridge_child_create("lid-rm", &again);
     __br_ack_last("success");
-    esp_rmaker_error_t create_after_ack = esp_rmaker_bridge_child_create("rm", "lid-rm", &again);
+    esp_rmaker_error_t create_after_ack = esp_rmaker_bridge_child_create("lid-rm", &again);
 
     osal_event_group_bits_t bits = __br_end(node, &saved_impl, TEST_BR_EV_REMOVED);
     esp_rmaker_event_bridge_child_removed_t removed = __br_removed_event;
@@ -935,7 +924,7 @@ static int __br_remove_after_add_error(const char *error, bool while_registering
     esp_rmaker_node_t *node = __br_begin(&saved_impl);
 
     esp_rmaker_bridge_child_handle_t child = NULL;
-    (void)esp_rmaker_bridge_child_create("sr", "lid-sr", &child);
+    (void)esp_rmaker_bridge_child_create("lid-sr", &child);
     char thing[ESP_RMAKER_THING_NAME_BUFFER_SIZE];
     snprintf(thing, sizeof(thing), "%s", esp_rmaker_bridge_child_thing_name(child));
     __br_open_gate();
@@ -990,7 +979,7 @@ void test_bridge_cleanup_needs_only_the_subscription(void)
     esp_rmaker_node_t *node = __br_begin(&saved_impl);
 
     esp_rmaker_bridge_child_handle_t child = NULL;
-    (void)esp_rmaker_bridge_child_create("of", "lid-of", &child);
+    (void)esp_rmaker_bridge_child_create("lid-of", &child);
     char thing[ESP_RMAKER_THING_NAME_BUFFER_SIZE];
     snprintf(thing, sizeof(thing), "%s", esp_rmaker_bridge_child_thing_name(child));
     (void)esp_rmaker_bridge_remove_child(child);
@@ -1016,7 +1005,7 @@ void test_bridge_cleanup_failure_retries_on_group_reply(void)
     esp_rmaker_node_t *node = __br_begin(&saved_impl);
 
     esp_rmaker_bridge_child_handle_t child = NULL;
-    (void)esp_rmaker_bridge_child_create("cf", "lid-cf", &child);
+    (void)esp_rmaker_bridge_child_create("lid-cf", &child);
     (void)esp_rmaker_bridge_remove_child(child);
     bridge_internal_test_run_remove_child("lid-cf");
     esp_rmaker_core_subscribed_to_cloud();
@@ -1041,11 +1030,11 @@ void test_bridge_recreate_drops_queued_cleanup(void)
     esp_rmaker_node_t *node = __br_begin(&saved_impl);
 
     esp_rmaker_bridge_child_handle_t child = NULL;
-    (void)esp_rmaker_bridge_child_create("rc", "lid-rc", &child);
+    (void)esp_rmaker_bridge_child_create("lid-rc", &child);
     (void)esp_rmaker_bridge_remove_child(child);
     bridge_internal_test_run_remove_child("lid-rc");
     /* The device came back before the bridge was online */
-    esp_rmaker_error_t create_err = esp_rmaker_bridge_child_create("rc", "lid-rc", &child);
+    esp_rmaker_error_t create_err = esp_rmaker_bridge_child_create("lid-rc", &child);
     __br_open_gate();
     __br_run_register();
     int publishes = __br_spy_count;
@@ -1076,7 +1065,7 @@ void test_bridge_commit_and_online_wait_for_registration(void)
     esp_rmaker_node_t *node = __br_begin(&saved_impl);
 
     esp_rmaker_bridge_child_handle_t child = NULL;
-    (void)esp_rmaker_bridge_child_create("cm", "lid-cm", &child);
+    (void)esp_rmaker_bridge_child_create("lid-cm", &child);
     const esp_rmaker_node_t *cnode = esp_rmaker_bridge_child_node(child);
     esp_rmaker_error_t commit_err = esp_rmaker_bridge_child_commit_devices(child);
     esp_rmaker_error_t online_err = esp_rmaker_bridge_child_mark_online(child, true);
@@ -1118,12 +1107,10 @@ void test_bridge_register_in_flight_cap(void)
 
     int created = 0;
     for (int i = 0; i < cap + 2; i++) {
-        char suffix[16];
         char local_id[24];
-        snprintf(suffix, sizeof(suffix), "cap%d", i);
         snprintf(local_id, sizeof(local_id), "lid-cap%d", i);
         esp_rmaker_bridge_child_handle_t child = NULL;
-        created += esp_rmaker_bridge_child_create(suffix, local_id, &child) == ESP_RMAKER_OK;
+        created += esp_rmaker_bridge_child_create(local_id, &child) == ESP_RMAKER_OK;
     }
     __br_open_gate();
     __br_run_register();
@@ -1153,13 +1140,13 @@ void test_bridge_child_schedules_run_before_registration(void)
 
     /* Store a schedule for the child, then drop the slot as a reboot does */
     esp_rmaker_bridge_child_handle_t child = NULL;
-    (void)esp_rmaker_bridge_child_create("sc", "lid-sc", &child);
+    (void)esp_rmaker_bridge_child_create("lid-sc", &child);
     esp_rmaker_error_t store_err = child ? bridge_child_scheds_nvs_set(child, json) : ESP_RMAKER_FAIL;
     bridge_internal_deinit();
     (void)bridge_internal_init();
 
     child = NULL;
-    esp_rmaker_error_t create_err = esp_rmaker_bridge_child_create("sc", "lid-sc", &child);
+    esp_rmaker_error_t create_err = esp_rmaker_bridge_child_create("lid-sc", &child);
     const esp_rmaker_node_t *cnode = esp_rmaker_bridge_child_node(child);
     esp_rmaker_node_lock(cnode);
     size_t count = ((_esp_rmaker_node_t *)cnode)->schedule.count;
@@ -1184,7 +1171,7 @@ void test_bridge_child_ctx_usable_after_registration(void)
     esp_rmaker_node_t *node = __br_begin(&saved_impl);
 
     esp_rmaker_bridge_child_handle_t child = NULL;
-    (void)esp_rmaker_bridge_child_create("us", "lid-us", &child);
+    (void)esp_rmaker_bridge_child_create("lid-us", &child);
     const esp_rmaker_topic_ctx_t *ctx = esp_rmaker_node_topic_ctx(esp_rmaker_bridge_child_node(child));
     bool usable_before = esp_rmaker_topic_ctx_group_usable(ctx);
     __br_open_gate();
@@ -1207,7 +1194,7 @@ void test_bridge_register_backoff_resets_on_group_reply(void)
     esp_rmaker_node_t *node = __br_begin(&saved_impl);
 
     esp_rmaker_bridge_child_handle_t child = NULL;
-    (void)esp_rmaker_bridge_child_create("rs", "lid-rs", &child);
+    (void)esp_rmaker_bridge_child_create("lid-rs", &child);
     __br_open_gate();
     __br_run_register();
     __br_ack_last_add("failure", "timeout");
@@ -1231,7 +1218,7 @@ void test_bridge_remove_during_add_publish_failure_keeps_child(void)
     esp_rmaker_node_t *node = __br_begin(&saved_impl);
 
     esp_rmaker_bridge_child_handle_t child = NULL;
-    (void)esp_rmaker_bridge_child_create("pf", "lid-pf", &child);
+    (void)esp_rmaker_bridge_child_create("lid-pf", &child);
     (void)esp_rmaker_bridge_child_commit_devices(child);
     __br_open_gate();
     __br_run_register();

@@ -180,7 +180,7 @@ typedef struct {
  *
  * ``node_key`` is the owning child's fixed 14-char NVS key
  * (``SHA-256(bridge_local_id)[0:7]`` hex; see
- * ::bridge_internal_child_nvs_key), or "" for the self node.
+ * ::bridge_internal_child_identity_hash), or "" for the self node.
  *
  * ``cloud_id`` is kept because the schedule's esp_schedule *name* is a one-way
  * hash of it (see ::__derive_schedule_name): it is the only way to name a
@@ -304,7 +304,7 @@ static node_schedule_state_t *__node_sched(const esp_rmaker_node_t *node);
 /**
  * @brief Resolve an owning-node key to its node. NULL/empty resolves to
  *        the self node; otherwise matched against child NVS keys via
- *        ::bridge_internal_find_by_nvs_key.
+ *        ::bridge_internal_find_by_identity_hash.
  * @param[in] node_key  Owning child NVS key, or NULL/"" for self.
  * @return Owning node, or NULL if no matching child is registered.
  */
@@ -658,7 +658,7 @@ static const esp_rmaker_node_t *__resolve_node(const char *node_key)
         return esp_rmaker_get_node();
     }
 #ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
-    esp_rmaker_bridge_child_handle_t child = bridge_internal_find_by_nvs_key(node_key);
+    esp_rmaker_bridge_child_handle_t child = bridge_internal_find_by_identity_hash(node_key);
     if (child) {
         return bridge_internal_child_node(child);
     }
@@ -1420,7 +1420,7 @@ static esp_rmaker_error_t __build_schedule_details_for_node_locked(
     char node_key[RMAKER_NVS_KEY_LEN_MAX + 1] = {0};
 #ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
     if (local_id && local_id[0]) {
-        if (bridge_internal_compute_nvs_key(local_id, node_key, sizeof(node_key)) != ESP_RMAKER_OK) {
+        if (bridge_internal_compute_identity_hash(local_id, node_key, sizeof(node_key)) != ESP_RMAKER_OK) {
             OSAL_LOGE(TAG, "Failed to derive owner NVS key for local_id='%s'", local_id);
             return ESP_RMAKER_FAIL;
         }

@@ -1,5 +1,84 @@
 # Changes
 
+## 23-Nov-2026: Create bridged children locally
+
+**IMPORTANT BREAKING CHANGE**: Remove the `child_suffix` argument from `esp_rmaker_bridge_add_child()`.
+The build fails on the old signature. This change applies only when `CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE` is set.
+
+In earlier versions, a child existed only after the cloud registered it. The application chose the
+thing name suffix, and got the child handle in `RMAKER_EVENT_BRIDGE_CHILD_ADDED`. Now the child exists
+on the node when `esp_rmaker_bridge_child_create()` returns. The SDK registers the child in the cloud
+and retries after a failure. The SDK makes the thing name from the local ID, so one local ID always
+gets the same thing name.
+
+| API | Old behavior | New behavior |
+|---|---|---|
+| `esp_rmaker_bridge_child_create()` | Did not exist | Creates the child locally and returns its handle. Needs no cloud. |
+| `esp_rmaker_bridge_add_child()` | Took `child_suffix` and `bridge_local_id`. Sent `addChild` to the cloud. | Takes only `bridge_local_id`. Creates the child as `esp_rmaker_bridge_child_create()`, with no handle. Returns `ESP_RMAKER_OK` for a known local ID. |
+| Child thing name | `<bridge thing name>--<child_suffix>` | `<bridge thing name>--<hash>`, from `SHA-256(bridge_local_id)` |
+| `RMAKER_EVENT_BRIDGE_CHILD_ADDED` | The child was created. Gave the first handle. | The cloud registered the child. Posted once for each child on each boot. |
+| `RMAKER_EVENT_BRIDGE_CHILD_ADD_FAILED` | The add failed, and no child existed | One registration attempt failed. The child stays, and the SDK retries. |
+| `esp_rmaker_bridge_remove_child()` | Accepted only a registered child | Accepts a child in all cloud states. For an unregistered child, the event has an empty thing name. |
+| `esp_rmaker_event_bridge_child_failed_t` | Had `child_suffix`, `bridge_local_id` and `error` as `const char *` | `child_suffix` is removed. `bridge_local_id` and `error` are `char` arrays. |
+| `esp_rmaker_event_bridge_child_added_t`, `esp_rmaker_event_bridge_child_removed_t` | Strings were `const char *` | Strings are `char` arrays in the event data |
+| Host control `add_child` (`'a'`, `'A'`) | `<suffix>\|<bridge_local_id>\|...` | `<bridge_local_id>\|...` |
+
+New functions: `esp_rmaker_bridge_child_find()`, `esp_rmaker_bridge_child_get_cloud_state()` and
+`esp_rmaker_bridge_remove_child_by_local_id()`.
+
+To migrate an application:
+
+1. Replace `esp_rmaker_bridge_add_child(suffix, local_id)` with `esp_rmaker_bridge_child_create(local_id, &child)`.
+2. Build the devices of the child when the create returns. Do not wait for `RMAKER_EVENT_BRIDGE_CHILD_ADDED`.
+3. Create each child on each boot, also before `esp_rmaker_start()`.
+4. Remove the retry on `RMAKER_EVENT_BRIDGE_CHILD_ADD_FAILED`. Do not free the child on this event.
+5. Remove the reads of `child_suffix` from `esp_rmaker_event_bridge_child_failed_t`.
+
+#### Old
+
+```c
+esp_rmaker_bridge_add_child("lamp1", "0x00124b0001a2b3c4");
+/* In the RMAKER_EVENT_BRIDGE_CHILD_ADDED handler: */
+esp_rmaker_node_t *child_node = esp_rmaker_bridge_child_node(evt->child);
+/* Create the devices of the child. */
+```
+
+#### New
+
+```c
+esp_rmaker_bridge_child_handle_t child;
+esp_rmaker_bridge_child_create("0x00124b0001a2b3c4", &child);
+esp_rmaker_node_t *child_node = esp_rmaker_bridge_child_node(child);
+/* Create the devices of the child. */
+esp_rmaker_bridge_child_commit_devices(child);
+```
+
+**CAUTION**: Remove each bridge from its home before you update a bridge that has registered children.
+The cloud keeps the thing name of a known local ID. A child that an older SDK registered with a
+different suffix gets the error `child_node_id mismatch`, and the SDK stops its registration. When
+you remove the bridge from its home, the cloud deletes all its children.
+
+Other changes:
+
+- The persisted parameter values of a child move to the `bridge_params` NVS namespace. A child
+  does not load the values that an older SDK stored. The schedules and triggers of a child keep
+  their NVS keys.
+- `CONFIG_ESP_RMAKER_NEO_WORK_QUEUE_TASK_QUEUE_SIZE` now defaults to 256 on a bridge. In earlier
+  versions, the default was 64, because Kconfig used the first default.
+- New options `CONFIG_ESP_RMAKER_NEO_BRIDGE_REGISTER_MAX_IN_FLIGHT`,
+  `CONFIG_ESP_RMAKER_NEO_BRIDGE_REGISTER_RETRY_MIN_S` and
+  `CONFIG_ESP_RMAKER_NEO_BRIDGE_REGISTER_RETRY_MAX_S` control the registration.
+
+These changes also apply to a node with no bridge:
+
+- `esp_rmaker_device_add_param()` loads the stored value of a persistent parameter only if the device
+  is on a node. Otherwise, `esp_rmaker_node_add_device()` loads it and calls the bulk write callback.
+  Until then, the parameter has its default value.
+- After a connect or a reconnect, the SDK drops the notifications of
+  `esp_rmaker_param_update_and_notify()` until the cloud confirms the group of the node.
+
+See [Bridge](docs/en/specs/bridge.md) for the child lifecycle and the registration errors.
+
 ## 20-Nov-2026: Create the node before provisioning
 
 **IMPORTANT BREAKING CHANGE**: Call `esp_rmaker_node_init()` before network provisioning starts. The

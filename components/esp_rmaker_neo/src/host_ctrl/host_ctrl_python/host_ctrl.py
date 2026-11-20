@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import hashlib
 import json
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, rsa, padding
@@ -1393,9 +1394,13 @@ class BridgeHostCtrl:
     def __init__(self, parent: "NodeHostCtrl"):
         self._parent = parent
 
+    @staticmethod
+    def child_thing_name(parent_thing_name: str, bridge_local_id: str) -> str:
+        """Return the thing name that the SDK derives for a child: <parent>--<hex of SHA-256(local ID)[0:7]>."""
+        return f"{parent_thing_name}--{hashlib.sha256(bridge_local_id.encode()).hexdigest()[:14]}"
+
     def add_child(
         self,
-        child_suffix: str,
         bridge_local_id: str,
         timeout_ms: int = DEFAULT_ADD_TIMEOUT_MS,
     ) -> BridgeChildHostCtrl | None:
@@ -1405,7 +1410,7 @@ class BridgeHostCtrl:
         A stop error (for example child_suffix_in_use) removes the child.
         After a timeout the child stays on the device, and the SDK retries.
         """
-        cmd = CommandBridgeAddChild(child_suffix, bridge_local_id, timeout_ms)
+        cmd = CommandBridgeAddChild(bridge_local_id, timeout_ms)
         # Generous outer timeout so the firmware-side poll runs to completion.
         payload = self._parent._send_cmd_for_payload(cmd, timeout_ms=timeout_ms + 5000)
         if payload is None:
@@ -1422,7 +1427,6 @@ class BridgeHostCtrl:
 
     def add_child_no_ack(
         self,
-        child_suffix: str,
         bridge_local_id: str,
         timeout_ms: int = 5000,
     ) -> bool:
@@ -1433,7 +1437,7 @@ class BridgeHostCtrl:
         child reaches REGISTERED and to obtain the handle + thing_name.
         Intended for bulk registration where one ``bridgeAck`` RTT per
         child would dominate setup wall time."""
-        cmd = CommandBridgeAddChildNoAck(child_suffix, bridge_local_id)
+        cmd = CommandBridgeAddChildNoAck(bridge_local_id)
         return self._parent._send_cmd_for_ok(cmd, timeout_ms=timeout_ms)
 
     def wait_for_children(

@@ -181,7 +181,7 @@ Only present when `CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE` is set (default off). A 
 
 * - ``addChild``
   - ``{"request_id": "...", "child_suffix": "...", "child_local_id": "..."}``
-  - Ask the cloud to create a Thing for a bridged child
+  - Ask the cloud to create a Thing for a bridged child. The SDK derives ``child_suffix`` from ``child_local_id``; see [Child thing name](../bridge.md#child-thing-name)
 
 * - ``removeChild``
   - ``{"request_id": "...", "child_node_id": "..."}``

@@ -10,7 +10,7 @@
  *
  * Stores each child's trigger details as an opaque binary blob under
  * ``RMAKER_NVS_BRIDGE_TRIGGERS_NAMESPACE``, keyed by the child's
- * SHA-256-derived NVS key (``bridge_internal_child_nvs_key``). The blob
+ * SHA-256-derived NVS key (``bridge_internal_child_identity_hash``). The blob
  * is the compact form produced by ``esp_rmaker_trigger_details_encode``;
  * this layer is format-agnostic and just stores/returns the bytes.
  * Separate from the packed per-child record (``bridge_child_nvs``)

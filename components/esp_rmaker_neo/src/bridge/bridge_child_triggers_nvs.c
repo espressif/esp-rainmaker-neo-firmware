@@ -28,7 +28,7 @@ static const char *TAG = "rmng_br_child_trig";
 /* Resolve the child's NVS key (SHA-256-derived, NUL-terminated within cap). */
 static const char *__key_of(esp_rmaker_bridge_child_handle_t child)
 {
-    const char *key = bridge_internal_child_nvs_key(child);
+    const char *key = bridge_internal_child_identity_hash(child);
     if (!key || key[0] == '\0' || strlen(key) > RMAKER_NVS_KEY_LEN_MAX) {
         return NULL;
     }

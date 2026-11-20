@@ -55,20 +55,6 @@
 #include "esp_rmaker_error_types.h"
 #include "esp_rmaker_node.h"
 
-/* Child suffix ******************************************************************/
-
-/**
- * @brief Maximum length of the caller-supplied ``child_suffix``
- *        (excluding NUL). The suffix format is documented on
- *        ::esp_rmaker_bridge_child_create.
- */
-#define ESP_RMAKER_BRIDGE_CHILD_SUFFIX_LEN_MAX   32
-
-/**
- * @brief Buffer size for a NUL-terminated child suffix.
- */
-#define ESP_RMAKER_BRIDGE_CHILD_SUFFIX_BUF_SIZE  (ESP_RMAKER_BRIDGE_CHILD_SUFFIX_LEN_MAX + 1)
-
 /* Bridge-local identifier *******************************************************/
 
 /**
@@ -131,7 +117,6 @@ typedef struct {
  * @brief Event data for the bridge-child failure events.
  */
 typedef struct {
-    char child_suffix[ESP_RMAKER_BRIDGE_CHILD_SUFFIX_BUF_SIZE];      /**< Suffix the caller requested (add) or "" (remove). */
     char bridge_local_id[ESP_RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE]; /**< Identifier supplied by the bridge. */
     char error[ESP_RMAKER_BRIDGE_ERROR_BUF_SIZE];              /**< Error string from the cloud, or "timeout". */
 } esp_rmaker_event_bridge_child_failed_t;
@@ -149,16 +134,19 @@ typedef struct {
 /**
  * @brief Create a bridged child locally and return its handle at once.
  *
- * The child gets its thing name, ``<bridge thing name>--<suffix>``, and its node at once.
- * Build its devices on ::esp_rmaker_bridge_child_node. This needs no MQTT connection,
- * no cloud subscription and no user. Valid after ``esp_rmaker_node_init()``.
+ * The child gets its thing name and its node at once. Build its devices on
+ * ::esp_rmaker_bridge_child_node. This needs no MQTT connection, no cloud subscription
+ * and no user. Valid after ``esp_rmaker_node_init()``.
+ *
+ * The thing name is ``<bridge thing name>--<hash>``. ``<hash>`` is the first 7 bytes of
+ * ``SHA-256(bridge_local_id)`` as 14 lowercase hex characters, so one local ID always gets
+ * the same thing name, and two local IDs get different ones. Give each device one fixed
+ * ``bridge_local_id``; put a readable name in the device name parameter.
  *
  * The SDK registers the child in the cloud by itself; ``RMAKER_EVENT_BRIDGE_CHILD_ADDED``
  * reports success. ``RMAKER_EVENT_BRIDGE_CHILD_ADD_FAILED`` reports one failed attempt:
  * the child stays, and the SDK retries.
  *
- * @param[in]  child_suffix     The suffix of the thing name. Must match ``[A-Za-z0-9_]+``, max
- *                              ::ESP_RMAKER_BRIDGE_CHILD_SUFFIX_LEN_MAX characters. A hyphen is not permitted.
  * @param[in]  bridge_local_id  The bridge-protocol identifier of the child (e.g. Zigbee EUI-64).
  *                              Max ::ESP_RMAKER_BRIDGE_LOCAL_ID_LEN_MAX characters.
  * @param[out] out_child        The child handle.
@@ -166,13 +154,12 @@ typedef struct {
  * @return ESP_RMAKER_OK for a new child.
  * @return ESP_RMAKER_ALREADY_EXISTS if the ``bridge_local_id`` is known; ``*out_child`` is the existing child.
  *         A child that stopped after a registration error starts to register again.
- * @return ESP_RMAKER_INVALID_ARG if the suffix or the local ID is not valid, or another child has the suffix.
+ * @return ESP_RMAKER_INVALID_ARG if the local ID is not valid, or another child has the same thing name.
  * @return ESP_RMAKER_INVALID_STATE if the bridge is not initialised, the bridge thing name is not known,
  *         or a child with this ``bridge_local_id`` waits for its remove.
  * @return ESP_RMAKER_NO_MEM if no child slot is free (``CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN``).
  */
 esp_rmaker_error_t esp_rmaker_bridge_child_create(
-    const char *child_suffix,
     const char *bridge_local_id,
     esp_rmaker_bridge_child_handle_t *out_child);
 
@@ -193,14 +180,12 @@ esp_rmaker_bridge_child_cloud_state_t esp_rmaker_bridge_child_get_cloud_state(
  *
  * Get the handle with ::esp_rmaker_bridge_child_find, or in ``RMAKER_EVENT_BRIDGE_CHILD_ADDED``.
  *
- * @param[in] child_suffix     As for ::esp_rmaker_bridge_child_create.
  * @param[in] bridge_local_id  As for ::esp_rmaker_bridge_child_create.
  *
  * @return ESP_RMAKER_OK for a new child, and also for a known ``bridge_local_id``.
  * @return Otherwise the errors of ::esp_rmaker_bridge_child_create.
  */
 esp_rmaker_error_t esp_rmaker_bridge_add_child(
-    const char *child_suffix,
     const char *bridge_local_id);
 
 /**

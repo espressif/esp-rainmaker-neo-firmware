@@ -9,10 +9,25 @@ This page shows how an app uses the bridge API. The function details are in `esp
 ## Rules for the app
 
 - **Create each child at each boot.** The SDK does not save the list of children. Create a child for each device that the bridge network knows, also after a reboot.
-- **Use a stable local ID.** The local ID (for example a Zigbee EUI-64 or a BLE mesh UUID) identifies the child in NVS and in the cloud. The same device must get the same local ID on each boot.
+- **Use a stable local ID.** The local ID (for example a Zigbee EUI-64 or a BLE mesh UUID) identifies the child in NVS and in the cloud. The same device must get the same local ID on each boot. The SDK derives the thing name from it; see [Child thing name](#child-thing-name).
 - **Build the devices at once.** The child and its node exist when `esp_rmaker_bridge_child_create()` returns. Do not wait for the cloud.
 - **Do not retry.** The SDK registers the child in the cloud and retries by itself.
 - **Remove a child only when the device leaves for good.** For a device that is out of range, call `esp_rmaker_bridge_child_mark_online(child, false)`.
+
+## Child thing name
+
+The SDK makes the thing name of a child from its local ID. The app does not choose it.
+
+```text
+<bridge thing name>--<first 7 bytes of SHA-256(local ID), as 14 lowercase hex characters>
+```
+
+For example, the local ID `0x00124b0001a2b3c4` gives the suffix `47bf53a34d5e71`. On a bridge with the thing name `1b4e28ba-2fa1-4d3b-a3f5-ce6f8a9b0c2d`, the child thing name is `1b4e28ba-2fa1-4d3b-a3f5-ce6f8a9b0c2d--47bf53a34d5e71`.
+
+- **One local ID has one thing name.** The name is the same on each boot, and two local IDs get two different names. So a `removeChild` from one child can never remove the Thing of another child.
+- **The hash is also the NVS key of the child.** Its values, schedules and triggers are stored under the same 14 characters.
+- **Put a readable name in the device name parameter.** The user sees that name. The thing name is only an identifier.
+- **A collision is very unlikely.** For 1000 children on one bridge, the chance that two local IDs give the same hash is about 1 in 140 billion. If it occurs, the second child gets `child_suffix_in_use` and stops; the first child does not change.
 
 ## Where the calls go
 
@@ -25,7 +40,7 @@ sequenceDiagram
 
     app ->> sdk: esp_rmaker_node_init()
     loop Each device that the bridge network knows
-        app ->> sdk: esp_rmaker_bridge_child_create(suffix, local_id)
+        app ->> sdk: esp_rmaker_bridge_child_create(local_id)
         sdk -->> app: Child handle (Unregistered)
         app ->> sdk: Add devices to esp_rmaker_bridge_child_node()
         app ->> sdk: esp_rmaker_bridge_child_commit_devices()
@@ -224,8 +239,8 @@ An `addChild` that gets no `bridgeAck` in 60 seconds fails with the error `timeo
 | `group_assoc_failed` | The cloud could not add the child to the group. The cloud removed what it created. | Backoff |
 | `timeout` | No `bridgeAck` in 60 seconds. | Backoff |
 | `publish failed` | The bridge could not publish `addChild`. | Backoff |
-| `child_suffix_in_use` | Another local ID has this suffix in the cloud. | Stop |
-| `invalid_suffix` | The suffix does not match `^[a-zA-Z0-9_]{1,32}$`. The SDK checks this rule before it sends, so this error means that the rules do not agree. | Stop |
+| `child_suffix_in_use` | Another local ID has this thing name in the cloud. Two local IDs give the same hash, which is very unlikely. | Stop |
+| `invalid_suffix` | The suffix does not match `^[a-zA-Z0-9_]{1,32}$`. The SDK always sends 14 hex characters, so this error means that the rules do not agree. | Stop |
 | `missing_child_local_id` | The local ID is empty. The SDK rejects an empty local ID, so this error means an SDK bug. | Stop |
-| `child_node_id mismatch` | The thing name in the `bridgeAck` is not the thing name of the child. | Stop |
+| `child_node_id mismatch` | The thing name in the `bridgeAck` is not the thing name of the child. The cloud keeps the thing name of a known local ID, so a child that an older SDK registered with another suffix gets this error. Remove the bridge from its home to delete its children, then add it again. | Stop |
 | Any other string | A new cloud error. | Backoff |

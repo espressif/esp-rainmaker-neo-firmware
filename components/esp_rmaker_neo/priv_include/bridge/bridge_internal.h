@@ -30,6 +30,7 @@
 #include "json_parser.h"
 #include "network/mqtt_topics.h"
 #include "node_internal.h"
+#include "constants/bridge.h"
 #include "constants/nvs.h"
 #include "osal_ticks.h"
 
@@ -86,9 +87,8 @@ typedef struct {
 struct esp_rmaker_bridge_child {
     char *thing_name;                          /**< ``<parent>--<suffix>``, set at create. */
     char *bridge_local_id;                     /**< Caller-supplied protocol id. */
-    char *child_suffix;                        /**< Suffix portion (for pending-add diagnostics). */
     char *group_info_str;                      /**< ``<primary>[-<sg>-...]``, "" until first getGroupInfo. */
-    char nvs_key[RMAKER_NVS_KEY_LEN_MAX + 1];  /**< Derived NVS key (SHA-256(local_id) first 7 bytes, hex-encoded). NUL-terminated, exactly 14 chars + NUL. */
+    char identity_hash[RMAKER_BRIDGE_IDENTITY_HASH_BUF_SIZE]; /**< Hex of SHA-256(local_id)[0:7]; the thing name suffix and the NVS key. */
     esp_rmaker_bridge_child_cloud_state_t cloud_state;     /**< Cloud registration state. RAM-only. */
     esp_rmaker_bridge_register_hold_t register_hold;       /**< Why an UNREGISTERED child waits. */
     uint32_t register_delay_s;                             /**< Current backoff delay; 0 = no failure yet. */
@@ -207,14 +207,12 @@ esp_rmaker_bridge_child_handle_t bridge_internal_find_by_local_id(
 bool bridge_internal_remove_pending_by_local_id(const char *bridge_local_id);
 
 /**
- * @brief Look up a child by its derived NVS key (14-char hex of
- *        ``SHA-256(bridge_local_id)[0:7]``; see
- *        ::bridge_internal_child_nvs_key). Any state.
+ * @brief Look up a child by its identity hash (see ::bridge_internal_child_identity_hash). Any state.
  *
- * @return Handle on hit, NULL if absent or ``nvs_key`` NULL/empty.
+ * @return Handle on hit, NULL if absent or ``identity_hash`` NULL/empty.
  */
-esp_rmaker_bridge_child_handle_t bridge_internal_find_by_nvs_key(
-    const char *nvs_key);
+esp_rmaker_bridge_child_handle_t bridge_internal_find_by_identity_hash(
+    const char *identity_hash);
 
 /**
  * @brief Get the slot-embedded node for the given child handle.
@@ -324,27 +322,20 @@ esp_rmaker_error_t bridge_internal_child_set_group_info_str(
     esp_rmaker_bridge_child_handle_t child, const char *new_str);
 
 /**
- * @brief Get the child's NVS key.
+ * @brief Get the child's identity hash: the thing name suffix and the NVS key of the child.
  *
- * Derived once at slot allocation from ``SHA-256(bridge_local_id)`` -
- * first 7 bytes hex-encoded, 14 ASCII chars + NUL. Always within the
- * NVS key length cap (::RMAKER_NVS_KEY_LEN_MAX = 15) and stable across
- * reboots for the same ``bridge_local_id``.
- *
- * @return Pointer to the NUL-terminated key, or NULL if ``child`` is NULL.
+ * @return Pointer to the NUL-terminated hash, or NULL if ``child`` is NULL.
  */
-const char *bridge_internal_child_nvs_key(
+const char *bridge_internal_child_identity_hash(
     esp_rmaker_bridge_child_handle_t child);
 
 /**
- * @brief Compute the NVS key for a given ``bridge_local_id`` without a
- *        child handle. Exposed for unit-test fabrication of stack
- *        handles. Output buffer must be at least
- *        ``RMAKER_NVS_KEY_LEN_MAX + 1`` bytes.
+ * @brief Compute the identity hash of a ``bridge_local_id``: the first 7 bytes of its SHA-256, as lowercase hex.
+ * @note @p out_size must be at least ::RMAKER_BRIDGE_IDENTITY_HASH_BUF_SIZE.
  *
  * @return ESP_RMAKER_OK on success, ESP_RMAKER_INVALID_ARG otherwise.
  */
-esp_rmaker_error_t bridge_internal_compute_nvs_key(
+esp_rmaker_error_t bridge_internal_compute_identity_hash(
     const char *bridge_local_id, char *out, size_t out_size);
 
 /**
@@ -490,13 +481,12 @@ void bridge_internal_dispatch_child_event(
  *        if necessary, allocates a slot, and promotes it directly to
  *        REGISTERED (skipping the bridgeAck wait).
  *
- * @param[in] child_suffix    Caller-supplied suffix (validated).
  * @param[in] bridge_local_id Caller-supplied protocol id.
  * @param[in] thing_name      Synthetic thing name (e.g. ``"test--A"``).
  * @return Stable child handle, or NULL on alloc / validation failure.
  */
 esp_rmaker_bridge_child_handle_t bridge_internal_test_seed_child(
-    const char *child_suffix, const char *bridge_local_id, const char *thing_name);
+    const char *bridge_local_id, const char *thing_name);
 
 /**
  * @brief Test-only: free the child pool after ::bridge_internal_deinit.
@@ -532,17 +522,6 @@ void bridge_internal_test_end_register_backoff(void);
 void bridge_to_cloud_expire_pending(osal_tick_type_t now_ticks);
 
 /* Pure helpers (exposed for unit testing) ***********************************/
-
-/**
- * @brief Validate a child suffix per spec section 4.2.4: ``[A-Za-z0-9_]{1,32}``.
- *
- * @return ``true`` iff the suffix is non-NULL, non-empty, no more than 32
- *         characters long, and contains only ASCII alphanumerics or
- *         underscore. Single hyphens are deliberately rejected - they
- *         would create ambiguity around the bridge name's ``--``
- *         separator.
- */
-bool bridge_internal_valid_suffix(const char *s);
 
 /**
  * @brief Extract the ``<child>`` segment from a Rule-A-rewritten

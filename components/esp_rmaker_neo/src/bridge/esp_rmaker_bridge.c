@@ -199,15 +199,12 @@ static void __unlock(void)
 
 /* Validation helpers *********************************************************/
 
-/* NVS key derivation: SHA-256(bridge_local_id), first 7 bytes,
- * hex-encoded -> 14 chars + NUL. Stable across reboots; collision risk
- * with SHA-256 truncation to 56 bits is negligible for the bounded
- * child pool. */
-#define __NVS_KEY_RAW_BYTES 7
+/* Raw SHA-256 bytes kept by each hash; hex doubles the length */
+#define __HASH_RAW_BYTES (RMAKER_BRIDGE_IDENTITY_HASH_LEN / 2)
 
-esp_rmaker_error_t bridge_internal_compute_nvs_key(const char *bridge_local_id, char *out, size_t out_size)
+esp_rmaker_error_t bridge_internal_compute_identity_hash(const char *bridge_local_id, char *out, size_t out_size)
 {
-    if (!bridge_local_id || bridge_local_id[0] == '\0' || !out || out_size < RMAKER_NVS_KEY_LEN_MAX + 1) {
+    if (!bridge_local_id || bridge_local_id[0] == '\0' || !out || out_size < RMAKER_BRIDGE_IDENTITY_HASH_BUF_SIZE) {
         return ESP_RMAKER_INVALID_ARG;
     }
     uint8_t hash[RMAKER_CRYPTO_SHA256_HASH_LEN];
@@ -216,8 +213,7 @@ esp_rmaker_error_t bridge_internal_compute_nvs_key(const char *bridge_local_id, 
     if (err != ESP_RMAKER_OK) {
         return err;
     }
-    /* 7 bytes -> 14 hex chars + NUL fits in 15-char NVS key cap. */
-    return esp_rmaker_convert_bytes_to_hex(hash, __NVS_KEY_RAW_BYTES, out, out_size);
+    return esp_rmaker_convert_bytes_to_hex(hash, __HASH_RAW_BYTES, out, out_size);
 }
 
 esp_rmaker_error_t bridge_internal_compute_param_nvs_key(const char *bridge_local_id, const char *device_id,
@@ -245,30 +241,9 @@ esp_rmaker_error_t bridge_internal_compute_param_nvs_key(const char *bridge_loca
     if (err != ESP_RMAKER_OK) {
         return err;
     }
-    return esp_rmaker_convert_bytes_to_hex(hash, __NVS_KEY_RAW_BYTES, out, out_size);
+    return esp_rmaker_convert_bytes_to_hex(hash, __HASH_RAW_BYTES, out, out_size);
 }
 
-bool bridge_internal_valid_suffix(const char *s)
-{
-    if (s == NULL || s[0] == '\0') {
-        return false;
-    }
-    size_t n = strlen(s);
-    if (n > 32) {
-        return false;
-    }
-    for (size_t i = 0; i < n; i++) {
-        char c = s[i];
-        bool ok = (c >= 'a' && c <= 'z') ||
-                  (c >= 'A' && c <= 'Z') ||
-                  (c >= '0' && c <= '9') ||
-                  c == '_';
-        if (!ok) {
-            return false;
-        }
-    }
-    return true;
-}
 
 /* Registry ops (lock-held) ***************************************************/
 
@@ -306,7 +281,7 @@ static struct esp_rmaker_bridge_child *__find_by_thing_name_locked(const char *t
     return NULL;
 }
 
-static struct esp_rmaker_bridge_child *__find_by_nvs_key_locked(const char *nvs_key)
+static struct esp_rmaker_bridge_child *__find_by_identity_hash_locked(const char *identity_hash)
 {
     if (!__child_pool) {
         return NULL;
@@ -316,14 +291,14 @@ static struct esp_rmaker_bridge_child *__find_by_nvs_key_locked(const char *nvs_
         if (!s->in_use) {
             continue;
         }
-        if (strcmp(s->child.nvs_key, nvs_key) == 0) {
+        if (strcmp(s->child.identity_hash, identity_hash) == 0) {
             return &s->child;
         }
     }
     return NULL;
 }
 
-static struct esp_rmaker_bridge_child *__alloc_child_locked(const char *child_suffix, const char *bridge_local_id)
+static struct esp_rmaker_bridge_child *__alloc_child_locked(const char *bridge_local_id)
 {
     if (!__child_pool) {
         return NULL;
@@ -342,11 +317,9 @@ static struct esp_rmaker_bridge_child *__alloc_child_locked(const char *child_su
 
     struct esp_rmaker_bridge_child *c = &slot->child;
     memset(c, 0, sizeof(*c));
-    c->child_suffix = OSAL_STRDUP_EXTRAM(child_suffix);
     c->bridge_local_id = OSAL_STRDUP_EXTRAM(bridge_local_id);
     c->group_info_str = OSAL_STRDUP_EXTRAM("");
-    if (!c->child_suffix || !c->bridge_local_id || !c->group_info_str) {
-        free(c->child_suffix);
+    if (!c->bridge_local_id || !c->group_info_str) {
         free(c->bridge_local_id);
         free(c->group_info_str);
         memset(c, 0, sizeof(*c));
@@ -355,10 +328,8 @@ static struct esp_rmaker_bridge_child *__alloc_child_locked(const char *child_su
     c->sched_progress.pending_version = -1;
     c->trigger_progress.pending_version = -1;
 
-    /* Derive the NVS key once now; same id -> same key across reboots. */
-    if (bridge_internal_compute_nvs_key(bridge_local_id, c->nvs_key, sizeof(c->nvs_key)) != ESP_RMAKER_OK) {
-        OSAL_LOGE(TAG, "Failed to compute NVS key for child '%s'", bridge_local_id);
-        free(c->child_suffix);
+    if (bridge_internal_compute_identity_hash(bridge_local_id, c->identity_hash, sizeof(c->identity_hash)) != ESP_RMAKER_OK) {
+        OSAL_LOGE(TAG, "Failed to compute the identity hash of child '%s'", bridge_local_id);
         free(c->bridge_local_id);
         free(c->group_info_str);
         memset(c, 0, sizeof(*c));
@@ -391,7 +362,6 @@ static void __free_child_locked(struct esp_rmaker_bridge_child *target)
     slot->in_use = false;
     free(target->thing_name);
     free(target->bridge_local_id);
-    free(target->child_suffix);
     free(target->group_info_str);
     memset(target, 0, sizeof(*target));
     /* Tear down per-child node contents. Leave node.topic_ctx populated;
@@ -418,8 +388,13 @@ static const esp_rmaker_node_t *__erase_and_free_locked(struct esp_rmaker_bridge
     return node;
 }
 
-static char *__compute_child_thing_name(const char *suffix)
+/* Builds "<bridge thing name>--<identity hash of the local ID>" */
+static char *__compute_child_thing_name(const char *bridge_local_id)
 {
+    char suffix[RMAKER_BRIDGE_IDENTITY_HASH_BUF_SIZE];
+    if (bridge_internal_compute_identity_hash(bridge_local_id, suffix, sizeof(suffix)) != ESP_RMAKER_OK) {
+        return NULL;
+    }
     char *self = NULL;
     if (esp_rmaker_credentials_get_thing_name(&self) != ESP_RMAKER_OK || !self) {
         return NULL;
@@ -440,7 +415,7 @@ esp_rmaker_error_t bridge_to_cloud_publish_remove_child(struct esp_rmaker_bridge
 esp_rmaker_error_t bridge_to_cloud_publish_cleanup_remove(const char *thing_name, const char *local_id);
 esp_rmaker_error_t bridge_to_cloud_init(void);
 void bridge_to_cloud_deinit(void);
-void bridge_handle_ack_failure_add(const char *bridge_local_id, const char *child_suffix, const char *error);
+void bridge_handle_ack_failure_add(const char *bridge_local_id, const char *error);
 
 /* bridge_subscriber.c hooks (forward decls) **********************************/
 
@@ -508,13 +483,13 @@ bool bridge_internal_remove_pending_by_local_id(const char *bridge_local_id)
     return pending;
 }
 
-esp_rmaker_bridge_child_handle_t bridge_internal_find_by_nvs_key(const char *nvs_key)
+esp_rmaker_bridge_child_handle_t bridge_internal_find_by_identity_hash(const char *identity_hash)
 {
-    if (!nvs_key || !nvs_key[0]) {
+    if (!identity_hash || !identity_hash[0]) {
         return NULL;
     }
     __lock();
-    struct esp_rmaker_bridge_child *c = __find_by_nvs_key_locked(nvs_key);
+    struct esp_rmaker_bridge_child *c = __find_by_identity_hash_locked(identity_hash);
     __unlock();
     return c;
 }
@@ -641,9 +616,9 @@ esp_rmaker_error_t bridge_internal_child_set_group_info_str(esp_rmaker_bridge_ch
     return ESP_RMAKER_OK;
 }
 
-const char *bridge_internal_child_nvs_key(esp_rmaker_bridge_child_handle_t child)
+const char *bridge_internal_child_identity_hash(esp_rmaker_bridge_child_handle_t child)
 {
-    return child ? child->nvs_key : NULL;
+    return child ? child->identity_hash : NULL;
 }
 
 esp_rmaker_bridge_version_progress_t *bridge_internal_child_version_progress(
@@ -741,12 +716,9 @@ void bridge_internal_test_end_register_backoff(void)
 }
 
 esp_rmaker_bridge_child_handle_t bridge_internal_test_seed_child(
-    const char *child_suffix, const char *bridge_local_id, const char *thing_name)
+    const char *bridge_local_id, const char *thing_name)
 {
-    if (!child_suffix || !bridge_local_id || !thing_name) {
-        return NULL;
-    }
-    if (!bridge_internal_valid_suffix(child_suffix)) {
+    if (!bridge_local_id || !thing_name) {
         return NULL;
     }
     if (!__initialized) {
@@ -759,7 +731,7 @@ esp_rmaker_bridge_child_handle_t bridge_internal_test_seed_child(
         __unlock();
         return NULL;
     }
-    struct esp_rmaker_bridge_child *c = __alloc_child_locked(child_suffix, bridge_local_id);
+    struct esp_rmaker_bridge_child *c = __alloc_child_locked(bridge_local_id);
     if (!c) {
         __unlock();
         return NULL;
@@ -971,10 +943,9 @@ static void __post_removed(const char *thing_name, const char *bridge_local_id)
     __post_event(RMAKER_EVENT_BRIDGE_CHILD_REMOVED, &event, sizeof(event));
 }
 
-static void __post_failed(int32_t event_id, const char *child_suffix, const char *bridge_local_id, const char *error)
+static void __post_failed(int32_t event_id, const char *bridge_local_id, const char *error)
 {
     esp_rmaker_event_bridge_child_failed_t event;
-    __event_str(event.child_suffix, sizeof(event.child_suffix), child_suffix);
     __event_str(event.bridge_local_id, sizeof(event.bridge_local_id), bridge_local_id);
     __event_str(event.error, sizeof(event.error), error);
     __post_event(event_id, &event, sizeof(event));
@@ -993,7 +964,7 @@ static bool __publish_deferred_remove(struct esp_rmaker_bridge_child *c)
     c->state = ESP_RMAKER_BRIDGE_CHILD_STATE_ACTIVE;
     __event_str(local_id, sizeof(local_id), c->bridge_local_id);
     __unlock();
-    __post_failed(RMAKER_EVENT_BRIDGE_CHILD_REMOVE_FAILED, NULL, local_id, "publish failed");
+    __post_failed(RMAKER_EVENT_BRIDGE_CHILD_REMOVE_FAILED, local_id, "publish failed");
     return false;
 }
 
@@ -1247,12 +1218,10 @@ static void __register_publish(struct esp_rmaker_bridge_child *c)
     }
     OSAL_LOGW(TAG, "addChild publish failed: %d", (int)err);
     char local_id[RMAKER_BRIDGE_LOCAL_ID_BUF_SIZE];
-    char suffix[RMAKER_BRIDGE_CHILD_SUFFIX_BUF_SIZE];
     __lock();
     __event_str(local_id, sizeof(local_id), c->bridge_local_id);
-    __event_str(suffix, sizeof(suffix), c->child_suffix);
     __unlock();
-    bridge_handle_ack_failure_add(local_id, suffix, "publish failed");
+    bridge_handle_ack_failure_add(local_id, "publish failed");
 }
 
 /* Sends addChild for each child that can register, up to the in-flight cap */
@@ -1337,8 +1306,8 @@ static void __publish_registered(struct esp_rmaker_bridge_child *c, bool committ
 
 /* Called from bridge_events.c when a successful bridgeAck arrives for an addChild.
  * Sets the child REGISTERED and fires RMAKER_EVENT_BRIDGE_CHILD_ADDED. */
-void bridge_handle_ack_success_add(const char *bridge_local_id, const char *child_suffix, const char *child_thing_name);
-void bridge_handle_ack_success_add(const char *bridge_local_id, const char *child_suffix, const char *child_thing_name)
+void bridge_handle_ack_success_add(const char *bridge_local_id, const char *child_thing_name);
+void bridge_handle_ack_success_add(const char *bridge_local_id, const char *child_thing_name)
 {
     if (!bridge_local_id || !child_thing_name) {
         return;
@@ -1354,7 +1323,7 @@ void bridge_handle_ack_success_add(const char *bridge_local_id, const char *chil
     if (!c->thing_name || strcmp(c->thing_name, child_thing_name) != 0) {
         OSAL_LOGE(TAG, "bridgeAck add: cloud thing=%s, local thing=%s", child_thing_name, c->thing_name ? c->thing_name : "");
         __unlock();
-        bridge_handle_ack_failure_add(bridge_local_id, child_suffix, "child_node_id mismatch");
+        bridge_handle_ack_failure_add(bridge_local_id, "child_node_id mismatch");
         return;
     }
     c->cloud_state = ESP_RMAKER_BRIDGE_CHILD_REGISTERED;
@@ -1394,7 +1363,7 @@ void bridge_handle_ack_success_add(const char *bridge_local_id, const char *chil
 
 /* Called from bridge_events.c when a non-success bridgeAck, an ack timeout or a failed publish
  * ends an addChild. The child stays; RMAKER_EVENT_BRIDGE_CHILD_ADD_FAILED reports the attempt. */
-void bridge_handle_ack_failure_add(const char *bridge_local_id, const char *child_suffix, const char *error)
+void bridge_handle_ack_failure_add(const char *bridge_local_id, const char *error)
 {
     if (!bridge_local_id) {
         return;
@@ -1425,7 +1394,7 @@ void bridge_handle_ack_failure_add(const char *bridge_local_id, const char *chil
         /* The app already asked to remove this child, so report the removal and not the add failure. */
         __post_removed(NULL, bridge_local_id);
     } else if (failed) {
-        __post_failed(RMAKER_EVENT_BRIDGE_CHILD_ADD_FAILED, child_suffix, bridge_local_id, err_str);
+        __post_failed(RMAKER_EVENT_BRIDGE_CHILD_ADD_FAILED, bridge_local_id, err_str);
     }
     __register_kick();
 }
@@ -1440,7 +1409,7 @@ void bridge_handle_ack_failure_remove_by_local_id(const char *bridge_local_id, c
     if (!bridge_local_id) {
         return;
     }
-    __post_failed(RMAKER_EVENT_BRIDGE_CHILD_REMOVE_FAILED, NULL, bridge_local_id, error);
+    __post_failed(RMAKER_EVENT_BRIDGE_CHILD_REMOVE_FAILED, bridge_local_id, error);
 }
 
 /* Optimistic remove (called immediately after publish success). The
@@ -1613,17 +1582,16 @@ esp_rmaker_error_t bridge_internal_deinit(void)
     return ESP_RMAKER_OK;
 }
 
-esp_rmaker_error_t esp_rmaker_bridge_child_create(const char *child_suffix, const char *bridge_local_id,
-        esp_rmaker_bridge_child_handle_t *out_child)
+esp_rmaker_error_t esp_rmaker_bridge_child_create(const char *bridge_local_id, esp_rmaker_bridge_child_handle_t *out_child)
 {
     if (!__initialized) {
         return ESP_RMAKER_INVALID_STATE;
     }
-    if (!bridge_internal_valid_suffix(child_suffix) || bridge_local_id == NULL || bridge_local_id[0] == '\0' ||
+    if (bridge_local_id == NULL || bridge_local_id[0] == '\0' ||
             strlen(bridge_local_id) > RMAKER_BRIDGE_LOCAL_ID_LEN_MAX || !out_child) {
         return ESP_RMAKER_INVALID_ARG;
     }
-    char *thing_name = __compute_child_thing_name(child_suffix);
+    char *thing_name = __compute_child_thing_name(bridge_local_id);
     if (!thing_name) {
         OSAL_LOGE(TAG, "create: bridge thing name not known");
         return ESP_RMAKER_INVALID_STATE;
@@ -1663,11 +1631,11 @@ esp_rmaker_error_t esp_rmaker_bridge_child_create(const char *child_suffix, cons
     }
     if (__find_by_thing_name_locked(thing_name)) {
         __unlock();
-        OSAL_LOGE(TAG, "create: another child has the suffix '%s'", child_suffix);
+        OSAL_LOGE(TAG, "create: another child has the thing name %s", thing_name);
         free(thing_name);
         return ESP_RMAKER_INVALID_ARG;
     }
-    struct esp_rmaker_bridge_child *c = __alloc_child_locked(child_suffix, bridge_local_id);
+    struct esp_rmaker_bridge_child *c = __alloc_child_locked(bridge_local_id);
     if (!c) {
         __unlock();
         free(thing_name);
@@ -1683,10 +1651,10 @@ esp_rmaker_error_t esp_rmaker_bridge_child_create(const char *child_suffix, cons
     return ESP_RMAKER_OK;
 }
 
-esp_rmaker_error_t esp_rmaker_bridge_add_child(const char *child_suffix, const char *bridge_local_id)
+esp_rmaker_error_t esp_rmaker_bridge_add_child(const char *bridge_local_id)
 {
     esp_rmaker_bridge_child_handle_t child = NULL;
-    esp_rmaker_error_t err = esp_rmaker_bridge_child_create(child_suffix, bridge_local_id, &child);
+    esp_rmaker_error_t err = esp_rmaker_bridge_child_create(bridge_local_id, &child);
     if (err == ESP_RMAKER_ALREADY_EXISTS) {
         OSAL_LOGI(TAG, "add_child: bridge_local_id already known; ignoring");
         return ESP_RMAKER_OK;

@@ -877,7 +877,7 @@ void test_core_error_paths(void);
 void test_bridge_topic_group_control_subgroup_wildcard(void);
 void test_bridge_topic_bridges_to_cloud(void);
 void test_bridge_topic_child_shadow_updates(void);
-void test_bridge_suffix_validator(void);
+void test_bridge_identity_hash(void);
 void test_bridge_parse_child_from_from_cloud_topic(void);
 void test_bridge_parse_child_and_shadow_from_params_topic(void);
 void test_bridge_public_api_arg_validation(void);
@@ -931,7 +931,6 @@ void test_bridge_accessors_seed_child_arg_validation(void);
 void test_bridge_accessors_before_init(void);
 void test_bridge_parse_child_from_from_cloud_topic_edge_cases(void);
 void test_bridge_parse_child_and_shadow_from_params_topic_edge_cases(void);
-void test_bridge_suffix_validator_extended(void);
 void test_bridge_param_persist_namespace(void);
 void test_bridge_param_persist_children_isolated(void);
 

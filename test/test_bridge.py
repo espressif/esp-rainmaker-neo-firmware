@@ -199,7 +199,7 @@ def bridge_with_one_child(configured_bridge_parent):
     ``(parent_host_ctrl, user, group_id, parent_config, child, child_config)``.
     """
     node_host_ctrl, user, group_id, parent_config = configured_bridge_parent
-    child = node_host_ctrl.bridge.add_child("c1", "local-c1")
+    child = node_host_ctrl.bridge.add_child("local-c1")
     assert child is not None, "add_child returned None"
     child_config = _set_test_child_config(child, _CHILD_CONFIG_PATH)
     start_bridge_child(node_host_ctrl, child)
@@ -215,33 +215,24 @@ def test_bridge_child_add_remove(configured_bridge_parent):
     node_host_ctrl, _user, _group_id, _parent_config = configured_bridge_parent
     parent_thing = node_host_ctrl.node_thing_name
 
-    child = node_host_ctrl.bridge.add_child("c1", "local-c1")
+    child = node_host_ctrl.bridge.add_child("local-c1")
     assert child is not None
-    assert child.thing_name == f"{parent_thing}--c1", (
-        f"Unexpected child thing name: {child.thing_name}"
-    )
+    assert child.thing_name == node_host_ctrl.bridge.child_thing_name(
+        parent_thing, "local-c1"
+    ), f"Unexpected child thing name: {child.thing_name}"
 
     listed = node_host_ctrl.bridge.list_children()
     handles = [c.handle for c in listed]
     assert child.handle in handles, "Added child missing from list_children"
 
-    # Idempotency: re-add with same suffix + local id returns the same thing name.
-    child_again = node_host_ctrl.bridge.add_child("c1", "local-c1")
+    # Idempotency: re-add with the same local id returns the same thing name.
+    child_again = node_host_ctrl.bridge.add_child("local-c1")
     assert child_again is not None
     assert child_again.thing_name == child.thing_name
 
     assert node_host_ctrl.bridge.remove_child(child)
     listed_after = [c.handle for c in node_host_ctrl.bridge.list_children()]
     assert child.handle not in listed_after, "Child still in list_children after remove"
-
-
-@pytest.mark.firmware
-def test_bridge_child_invalid_suffix(configured_bridge_parent):
-    """Suffix outside ``[A-Za-z0-9_]{1,32}`` must fail add_child."""
-    node_host_ctrl, *_ = configured_bridge_parent
-    for suffix in ("a-b", "", "a" * 33, "with space"):
-        child = node_host_ctrl.bridge.add_child(suffix, f"local-{suffix or 'empty'}")
-        assert child is None, f"add_child unexpectedly accepted suffix {suffix!r}"
 
 
 @pytest.mark.firmware
@@ -265,7 +256,7 @@ def test_bridge_child_registers_after_user_mapping(
     assert node_host_ctrl.get_group_info_str() is None, "Bridge has group info"
 
     # The SDK keeps the child and sends no addChild while the bridge has no group
-    assert node_host_ctrl.bridge.add_child_no_ack("pre", "local-pre")
+    assert node_host_ctrl.bridge.add_child_no_ack("local-pre")
     time.sleep(10)
     assert node_host_ctrl.bridge.list_children() == [], (
         "Child registered while the bridge has no group"
@@ -278,7 +269,9 @@ def test_bridge_child_registers_after_user_mapping(
     )
     children = node_host_ctrl.bridge.wait_for_children(1, timeout_s=60.0)
     assert len(children) == 1, "Child did not register after the mapping"
-    assert children[0].thing_name == f"{node_host_ctrl.node_thing_name}--pre"
+    assert children[0].thing_name == node_host_ctrl.bridge.child_thing_name(
+        node_host_ctrl.node_thing_name, "local-pre"
+    )
     assert node_host_ctrl.bridge.remove_child(children[0])
 
 
@@ -409,7 +402,7 @@ def test_bridge_parent_child_independence(configured_bridge_parent):
     # Parent restarts itself to ship the new node config.
     restart_node_host_ctrl_without_reset(node_host_ctrl)
 
-    child = node_host_ctrl.bridge.add_child("col", "local-col")
+    child = node_host_ctrl.bridge.add_child("local-col")
     assert child is not None
     child_collision = _set_test_child_config(child, _COLLISION_CHILD_CONFIG_PATH)
     start_bridge_child(node_host_ctrl, child)
@@ -452,8 +445,8 @@ def test_bridge_children_have_independent_node_configs(configured_bridge_parent)
     """Two children with different configs → each uploads its own."""
     node_host_ctrl, user, group_id, _parent_config = configured_bridge_parent
 
-    child_a = node_host_ctrl.bridge.add_child("ca", "local-a")
-    child_b = node_host_ctrl.bridge.add_child("cb", "local-b")
+    child_a = node_host_ctrl.bridge.add_child("local-a")
+    child_b = node_host_ctrl.bridge.add_child("local-b")
     assert child_a is not None and child_b is not None
 
     config_a = _set_test_child_config(child_a, _CHILD_CONFIG_PATH)
@@ -488,8 +481,8 @@ def test_bridge_children_param_independence(configured_bridge_parent):
     """
     node_host_ctrl, user, group_id, _parent_config = configured_bridge_parent
 
-    child_a = node_host_ctrl.bridge.add_child("ca", "local-a")
-    child_b = node_host_ctrl.bridge.add_child("cb", "local-b")
+    child_a = node_host_ctrl.bridge.add_child("local-a")
+    child_b = node_host_ctrl.bridge.add_child("local-b")
     assert child_a is not None and child_b is not None
 
     _set_test_child_config(child_a, _COLLISION_CHILD_CONFIG_PATH)
@@ -860,9 +853,9 @@ def _setup_collision_parent_and_children(node_host_ctrl, n_children: int):
 
     children = []
     for i in range(n_children):
-        suffix = f"col{i}"
-        child = node_host_ctrl.bridge.add_child(suffix, f"local-{suffix}")
-        assert child is not None, f"add_child({suffix}) returned None"
+        local_id = f"local-col{i}"
+        child = node_host_ctrl.bridge.add_child(local_id)
+        assert child is not None, f"add_child({local_id}) returned None"
         _set_test_child_config(child, _COLLISION_CHILD_CONFIG_PATH)
         start_bridge_child(node_host_ctrl, child)
         children.append(child)
@@ -1046,7 +1039,7 @@ def test_bridge_child_timeseries(configured_bridge_parent, test_user2):
     print("Starting bridge-child timeseries test...")
 
     # Attach a child, fill info, push the timeseries node config, commit.
-    child = node_host_ctrl.bridge.add_child("ts", "local-ts")
+    child = node_host_ctrl.bridge.add_child("local-ts")
     assert child is not None, "add_child returned None"
 
     node_config = get_timeseries_node_config()
@@ -1143,7 +1136,6 @@ def test_bridge_child_timeseries(configured_bridge_parent, test_user2):
 
 def _configure_automation_child(
     parent_node_host_ctrl,
-    suffix: str,
     local_id: str,
     wait_on_node_config_sent: bool = True,
 ):
@@ -1154,11 +1146,11 @@ def _configure_automation_child(
     config (which has bounds/properties the verify-roundtrip helper does not
     handle uniformly across versions). Mirrors ``test_bridge_child_timeseries``.
     """
-    child = parent_node_host_ctrl.bridge.add_child(suffix, local_id)
-    assert child is not None, f"add_child({suffix!r}) returned None"
+    child = parent_node_host_ctrl.bridge.add_child(local_id)
+    assert child is not None, f"add_child({local_id!r}) returned None"
     node_config = get_automation_node_config()
     assert child.set_config(NodeConfig(node_config)), (
-        f"Failed to set automation child config for {suffix!r}"
+        f"Failed to set automation child config for {local_id!r}"
     )
     start_bridge_child(
         parent_node_host_ctrl, child, wait_on_node_config_sent=wait_on_node_config_sent
@@ -1251,7 +1243,7 @@ def test_bridge_child_automation_simple(
     anti_actions = copy.deepcopy(anti_actions)
     trigger_bounds_keys = copy.deepcopy(trigger_bounds_keys)
 
-    child = _configure_automation_child(node_host_ctrl, "auto", "local-auto")
+    child = _configure_automation_child(node_host_ctrl, "local-auto")
     thing_name = child.thing_name
     assert thing_name is not None
 
@@ -1307,7 +1299,7 @@ def test_bridge_child_automation_concurrent(configured_bridge_parent):
     import copy
 
     node_host_ctrl, user, group_id, _parent_config = configured_bridge_parent
-    child = _configure_automation_child(node_host_ctrl, "autoc", "local-autoc")
+    child = _configure_automation_child(node_host_ctrl, "local-autoc")
     thing_name = child.thing_name
     assert thing_name is not None
 
@@ -1398,8 +1390,8 @@ def test_bridge_child_automation_persistence_no_reset(configured_bridge_parent):
     plan §6).
     """
     node_host_ctrl, user, group_id, _parent_config = configured_bridge_parent
-    child_args = "autop", "local-autop"
-    child = _configure_automation_child(node_host_ctrl, *child_args)
+    child_local_id = "local-autop"
+    child = _configure_automation_child(node_host_ctrl, child_local_id)
     thing_name = child.thing_name
     assert thing_name is not None
 
@@ -1490,7 +1482,7 @@ def test_bridge_child_automation_persistence_no_reset(configured_bridge_parent):
         # Must re-add the child to the bridge to trigger the orphan-drain path.
         # Node config is the same, so no need to wait for node config sent.
         _configure_automation_child(
-            node_host_ctrl, *child_args, wait_on_node_config_sent=False
+            node_host_ctrl, child_local_id, wait_on_node_config_sent=False
         )
 
         assert child.wait_on_online(30000), (
@@ -1549,7 +1541,7 @@ def test_bridge_parent_child_automation_independence(configured_bridge_parent):
     )
     restart_node_host_ctrl_without_reset(node_host_ctrl)
 
-    child = _configure_automation_child(node_host_ctrl, "autoi", "local-autoi")
+    child = _configure_automation_child(node_host_ctrl, "local-autoi")
     child_thing = child.thing_name
 
     # Parent: temp > 28 → light.Power=True. Child: temp < 10 → light.Brightness=99.
@@ -1740,8 +1732,8 @@ def test_bridge_children_automation_independence(configured_bridge_parent):
     + per-node CHANGED state."""
     node_host_ctrl, user, group_id, _parent_config = configured_bridge_parent
 
-    child_a = _configure_automation_child(node_host_ctrl, "autoa", "local-autoa")
-    child_b = _configure_automation_child(node_host_ctrl, "autob", "local-autob")
+    child_a = _configure_automation_child(node_host_ctrl, "local-autoa")
+    child_b = _configure_automation_child(node_host_ctrl, "local-autob")
     thing_a, thing_b = child_a.thing_name, child_b.thing_name
 
     auto_a = user.create_automation(
@@ -1917,7 +1909,7 @@ def test_bridge_parent_child_automation_clear_independence(configured_bridge_par
     )
     restart_node_host_ctrl_without_reset(node_host_ctrl)
 
-    child = _configure_automation_child(node_host_ctrl, "autopcc", "local-autopcc")
+    child = _configure_automation_child(node_host_ctrl, "local-autopcc")
     child_thing = child.thing_name
 
     parent_auto = user.create_automation(
@@ -2124,8 +2116,8 @@ def test_bridge_children_automation_clear_independence(configured_bridge_parent)
     in per-child trigger-list isolation under bridge teardown / clear."""
     node_host_ctrl, user, group_id, _parent_config = configured_bridge_parent
 
-    child_a = _configure_automation_child(node_host_ctrl, "autocca", "local-autocca")
-    child_b = _configure_automation_child(node_host_ctrl, "autoccb", "local-autoccb")
+    child_a = _configure_automation_child(node_host_ctrl, "local-autocca")
+    child_b = _configure_automation_child(node_host_ctrl, "local-autoccb")
     thing_a, thing_b = child_a.thing_name, child_b.thing_name
 
     auto_a = user.create_automation(
@@ -2298,7 +2290,6 @@ def test_bridge_children_automation_clear_independence(configured_bridge_parent)
 
 def _configure_scheduling_child(
     parent_node_host_ctrl,
-    suffix: str,
     local_id: str,
     wait_on_node_config_sent: bool = True,
 ):
@@ -2308,11 +2299,11 @@ def _configure_scheduling_child(
     Mirrors ``_configure_automation_child``: bypasses ``_set_test_child_config``
     so the standard scheduling config (with bounds / properties) sails through
     without the verify-roundtrip helper choking on per-version dtype quirks."""
-    child = parent_node_host_ctrl.bridge.add_child(suffix, local_id)
-    assert child is not None, f"add_child({suffix!r}) returned None"
+    child = parent_node_host_ctrl.bridge.add_child(local_id)
+    assert child is not None, f"add_child({local_id!r}) returned None"
     node_config = get_scheduling_node_config()
     assert child.set_config(NodeConfig(node_config)), (
-        f"Failed to set scheduling child config for {suffix!r}"
+        f"Failed to set scheduling child config for {local_id!r}"
     )
     start_bridge_child(
         parent_node_host_ctrl, child, wait_on_node_config_sent=wait_on_node_config_sent
@@ -2350,7 +2341,7 @@ def test_bridge_child_scheduling_simple(configured_bridge_parent):
     assert the child's params land at the action values. Exercises the
     cloud→child schedule routing path."""
     node_host_ctrl, user, group_id, _parent_config = configured_bridge_parent
-    child = _configure_scheduling_child(node_host_ctrl, "sch", "local-sch")
+    child = _configure_scheduling_child(node_host_ctrl, "local-sch")
     thing_name = child.thing_name
     assert thing_name is not None
 
@@ -2403,7 +2394,7 @@ def test_bridge_parent_child_scheduling_independence(configured_bridge_parent):
     )
     restart_node_host_ctrl_without_reset(node_host_ctrl)
 
-    child = _configure_scheduling_child(node_host_ctrl, "schi", "local-schi")
+    child = _configure_scheduling_child(node_host_ctrl, "local-schi")
     child_thing = child.thing_name
     assert child_thing is not None
 
@@ -2475,8 +2466,8 @@ def test_bridge_children_scheduling_independence(configured_bridge_parent):
     between children sharing the same cloud id)."""
     node_host_ctrl, user, group_id, _parent_config = configured_bridge_parent
 
-    child_a = _configure_scheduling_child(node_host_ctrl, "scha", "local-scha")
-    child_b = _configure_scheduling_child(node_host_ctrl, "schb", "local-schb")
+    child_a = _configure_scheduling_child(node_host_ctrl, "local-scha")
+    child_b = _configure_scheduling_child(node_host_ctrl, "local-schb")
     thing_a, thing_b = child_a.thing_name, child_b.thing_name
     assert thing_a and thing_b
 
@@ -2547,7 +2538,7 @@ def test_bridge_parent_child_scheduling_clear_independence(configured_bridge_par
     )
     restart_node_host_ctrl_without_reset(node_host_ctrl)
 
-    child = _configure_scheduling_child(node_host_ctrl, "schpcc", "local-schpcc")
+    child = _configure_scheduling_child(node_host_ctrl, "local-schpcc")
     child_thing = child.thing_name
     assert child_thing is not None
 
@@ -2650,8 +2641,8 @@ def test_bridge_children_scheduling_clear_independence(configured_bridge_parent)
     invariant as the parent-child variant, applied to inter-child."""
     node_host_ctrl, user, group_id, _parent_config = configured_bridge_parent
 
-    child_a = _configure_scheduling_child(node_host_ctrl, "schcca", "local-schcca")
-    child_b = _configure_scheduling_child(node_host_ctrl, "schccb", "local-schccb")
+    child_a = _configure_scheduling_child(node_host_ctrl, "local-schcca")
+    child_b = _configure_scheduling_child(node_host_ctrl, "local-schccb")
     thing_a, thing_b = child_a.thing_name, child_b.thing_name
     assert thing_a and thing_b
 
@@ -2764,8 +2755,8 @@ def test_bridge_child_scheduling_persistence_no_reset(configured_bridge_parent):
     after the restart asserts the rehydrated handle is live and
     correctly bucketed back into the same child."""
     node_host_ctrl, user, group_id, _parent_config = configured_bridge_parent
-    child_args = "schp", "local-schp"
-    child = _configure_scheduling_child(node_host_ctrl, *child_args)
+    child_local_id = "local-schp"
+    child = _configure_scheduling_child(node_host_ctrl, child_local_id)
     thing_name = child.thing_name
     assert thing_name is not None
 
@@ -2801,7 +2792,7 @@ def test_bridge_child_scheduling_persistence_no_reset(configured_bridge_parent):
         # Must re-add the child to the bridge to trigger the orphan-drain path.
         # Node config is the same, so no need to wait for node config sent.
         _configure_scheduling_child(
-            node_host_ctrl, *child_args, wait_on_node_config_sent=False
+            node_host_ctrl, child_local_id, wait_on_node_config_sent=False
         )
 
         assert child.wait_on_online(30000), (
@@ -2911,8 +2902,8 @@ def test_bridge_stress_concurrent(
     # would dominate setup wall time at large pool sizes — fire all the
     # adds first and wait for them collectively below.
     for i in range(BRIDGE_STRESS_POOL_SIZE):
-        assert node_host_ctrl.bridge.add_child_no_ack(f"c{i}", f"local-{i}"), (
-            f"add_child_no_ack(c{i}) failed"
+        assert node_host_ctrl.bridge.add_child_no_ack(f"local-{i}"), (
+            f"add_child_no_ack(local-{i}) failed"
         )
         time.sleep(BRIDGE_STRESS_CHILD_MODIFY_DELAY)
 

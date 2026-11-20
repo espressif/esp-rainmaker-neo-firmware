@@ -60,8 +60,8 @@
  * follows is documented per sub-command in the bridge handler. Handles
  * are 32-bit unsigned integers encoded as decimal ASCII in the payload. */
 
-#define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_ADD_CHILD         'a' // add_child: <suffix>|<bridge_local_id>|<timeout_ms>| (handle when REGISTERED; a stop error removes the child and replies error; after a timeout the child stays)
-#define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_ADD_CHILD_NO_ACK  'A' // add_child_no_ack: <suffix>|<bridge_local_id>| (returns immediately after esp_rmaker_bridge_add_child; caller polls list_children to confirm REGISTERED)
+#define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_ADD_CHILD         'a' // add_child: <bridge_local_id>|<timeout_ms>| (handle when REGISTERED; a stop error removes the child and replies error; after a timeout the child stays)
+#define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_ADD_CHILD_NO_ACK  'A' // add_child_no_ack: <bridge_local_id>| (returns immediately after esp_rmaker_bridge_add_child; caller polls list_children to confirm REGISTERED)
 #define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_REMOVE_CHILD      'r' // remove_child: <handle>|<timeout_ms>|
 #define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_MARK_ONLINE       'o' // mark_online: <handle>|<0|1>|
 #define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_CHILD_THING_NAME  'n' // child_thing_name: <handle>|

@@ -32,7 +32,7 @@
 
 /* Tests fabricate child handles on the stack: a handle is just a
  * pointer to ``struct esp_rmaker_bridge_child``, and bridge_child_nvs
- * only reads the slot's pre-computed ``nvs_key`` (via the accessor).
+ * only reads the slot's pre-computed ``identity_hash`` (via the accessor).
  * Compute the same key the production allocator would, so two distinct
  * fabricated handles for the same ``bridge_local_id`` collide on the
  * same NVS entry just like the real path. */
@@ -41,7 +41,7 @@ static struct esp_rmaker_bridge_child __mk_child(const char *local_id)
     struct esp_rmaker_bridge_child c;
     memset(&c, 0, sizeof(c));
     c.bridge_local_id = (char *)local_id;
-    (void)bridge_internal_compute_nvs_key(local_id, c.nvs_key, sizeof(c.nvs_key));
+    (void)bridge_internal_compute_identity_hash(local_id, c.identity_hash, sizeof(c.identity_hash));
     return c;
 }
 
@@ -204,7 +204,7 @@ void test_bridge_child_nvs_invalidates_on_version_mismatch(void)
     osal_storage_handle_t h;
     TEST_ASSERT_EQUAL(OSAL_ERR_OK, osal_storage_open(TEST_PARTITION, TEST_NAMESPACE,
                       OSAL_STORAGE_OPEN_READWRITE, &h));
-    TEST_ASSERT_EQUAL(OSAL_ERR_OK, osal_storage_set(h, c.nvs_key, &in, sizeof(in), OSAL_STORAGE_TYPE_BINARY));
+    TEST_ASSERT_EQUAL(OSAL_ERR_OK, osal_storage_set(h, c.identity_hash, &in, sizeof(in), OSAL_STORAGE_TYPE_BINARY));
     TEST_ASSERT_EQUAL(OSAL_ERR_OK, osal_storage_commit(h));
     osal_storage_close(h);
 
@@ -229,7 +229,7 @@ void test_bridge_child_nvs_invalidates_on_size_mismatch(void)
     osal_storage_handle_t h;
     TEST_ASSERT_EQUAL(OSAL_ERR_OK, osal_storage_open(TEST_PARTITION, TEST_NAMESPACE,
                       OSAL_STORAGE_OPEN_READWRITE, &h));
-    TEST_ASSERT_EQUAL(OSAL_ERR_OK, osal_storage_set(h, c.nvs_key, stub, sizeof(stub), OSAL_STORAGE_TYPE_BINARY));
+    TEST_ASSERT_EQUAL(OSAL_ERR_OK, osal_storage_set(h, c.identity_hash, stub, sizeof(stub), OSAL_STORAGE_TYPE_BINARY));
     TEST_ASSERT_EQUAL(OSAL_ERR_OK, osal_storage_commit(h));
     osal_storage_close(h);
     bridge_child_nvs_record_t out;
@@ -261,10 +261,10 @@ void test_bridge_child_nvs_long_local_id_no_truncation_collision(void)
     struct esp_rmaker_bridge_child cb = __mk_child(b);
 
     /* Derived keys must differ. */
-    TEST_ASSERT_TRUE(strcmp(ca.nvs_key, cb.nvs_key) != 0);
+    TEST_ASSERT_TRUE(strcmp(ca.identity_hash, cb.identity_hash) != 0);
     /* Both within the NVS cap. */
-    TEST_ASSERT_TRUE(strlen(ca.nvs_key) <= RMAKER_NVS_KEY_LEN_MAX);
-    TEST_ASSERT_TRUE(strlen(cb.nvs_key) <= RMAKER_NVS_KEY_LEN_MAX);
+    TEST_ASSERT_TRUE(strlen(ca.identity_hash) <= RMAKER_NVS_KEY_LEN_MAX);
+    TEST_ASSERT_TRUE(strlen(cb.identity_hash) <= RMAKER_NVS_KEY_LEN_MAX);
 
     TEST_ASSERT_EQUAL(ESP_RMAKER_OK, bridge_child_nvs_set_sched_ver(&ca, 10));
     TEST_ASSERT_EQUAL(ESP_RMAKER_OK, bridge_child_nvs_set_sched_ver(&cb, 20));
@@ -286,24 +286,24 @@ void test_bridge_child_nvs_compute_key(void)
     char key2[RMAKER_NVS_KEY_LEN_MAX + 1];
 
     /* Same input -> same key. */
-    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, bridge_internal_compute_nvs_key("lid_same", key1, sizeof(key1)));
-    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, bridge_internal_compute_nvs_key("lid_same", key2, sizeof(key2)));
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, bridge_internal_compute_identity_hash("lid_same", key1, sizeof(key1)));
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, bridge_internal_compute_identity_hash("lid_same", key2, sizeof(key2)));
     TEST_ASSERT_EQUAL_STRING(key1, key2);
 
     /* Always exactly 14 hex chars + NUL. */
     TEST_ASSERT_EQUAL_size_t(14, strlen(key1));
 
     /* Different inputs -> different keys (with overwhelming probability). */
-    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, bridge_internal_compute_nvs_key("lid_other", key2, sizeof(key2)));
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, bridge_internal_compute_identity_hash("lid_other", key2, sizeof(key2)));
     TEST_ASSERT_TRUE(strcmp(key1, key2) != 0);
 
     /* Invalid args. */
-    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG, bridge_internal_compute_nvs_key(NULL, key1, sizeof(key1)));
-    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG, bridge_internal_compute_nvs_key("", key1, sizeof(key1)));
-    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG, bridge_internal_compute_nvs_key("ok", NULL, sizeof(key1)));
+    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG, bridge_internal_compute_identity_hash(NULL, key1, sizeof(key1)));
+    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG, bridge_internal_compute_identity_hash("", key1, sizeof(key1)));
+    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG, bridge_internal_compute_identity_hash("ok", NULL, sizeof(key1)));
     /* Buffer too small. */
     char small[8];
-    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG, bridge_internal_compute_nvs_key("ok", small, sizeof(small)));
+    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG, bridge_internal_compute_identity_hash("ok", small, sizeof(small)));
 }
 
 /* Invalid arguments **********************************************************/

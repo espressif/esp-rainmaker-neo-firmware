@@ -239,7 +239,7 @@ void test_notify_send_push_routes_by_update_id(void)
     __expected_notify_topic(node, expected_self, sizeof(expected_self));
 
 #ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
-    esp_rmaker_bridge_child_handle_t child = bridge_internal_test_seed_child("a", "lid-a", "parent--a");
+    esp_rmaker_bridge_child_handle_t child = bridge_internal_test_seed_child("lid-a", "parent--a");
     TEST_ASSERT_NOT_NULL(child);
     esp_rmaker_node_t *child_node = esp_rmaker_bridge_child_node(child);
     TEST_ASSERT_NOT_NULL(child_node);

@@ -102,13 +102,13 @@ void test_node_is_in_subgroup_bridge_child_membership(void)
     TEST_ASSERT_EQUAL(ESP_RMAKER_OK, esp_rmaker_local_config_set_group_info_str(""));
     TEST_ASSERT_EQUAL(ESP_RMAKER_OK, esp_rmaker_local_config_set_group_info_str("grp1-sg1"));
 
-    esp_rmaker_bridge_child_handle_t child_a = bridge_internal_test_seed_child("a", "lid-a", "parent--a");
+    esp_rmaker_bridge_child_handle_t child_a = bridge_internal_test_seed_child("lid-a", "parent--a");
     TEST_ASSERT_NOT_NULL(child_a);
     esp_rmaker_node_t *node_a = esp_rmaker_bridge_child_node(child_a);
     TEST_ASSERT_NOT_NULL(node_a);
     TEST_ASSERT_EQUAL(ESP_RMAKER_OK, bridge_internal_child_set_group_info_str(child_a, "grp1-sg1-sg2"));
 
-    esp_rmaker_bridge_child_handle_t child_b = bridge_internal_test_seed_child("b", "lid-b", "parent--b");
+    esp_rmaker_bridge_child_handle_t child_b = bridge_internal_test_seed_child("lid-b", "parent--b");
     TEST_ASSERT_NOT_NULL(child_b);
     esp_rmaker_node_t *node_b = esp_rmaker_bridge_child_node(child_b);
     TEST_ASSERT_NOT_NULL(node_b);

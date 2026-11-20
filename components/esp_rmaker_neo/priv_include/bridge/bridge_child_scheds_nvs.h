@@ -10,7 +10,7 @@
  *
  * Stores each child's schedule details as the raw JSON array string the
  * cloud sent, under ``RMAKER_NVS_BRIDGE_SCHEDS_NAMESPACE``, keyed by the
- * child's SHA-256-derived NVS key (``bridge_internal_child_nvs_key``).
+ * child's SHA-256-derived NVS key (``bridge_internal_child_identity_hash``).
  * Separate from the packed per-child record (``bridge_child_nvs``) because
  * the payload is unbounded.
  *

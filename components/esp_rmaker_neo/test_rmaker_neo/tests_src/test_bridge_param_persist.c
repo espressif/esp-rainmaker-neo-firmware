@@ -88,7 +88,7 @@ void test_bridge_param_persist_namespace(void)
 {
     __setup();
     __erase_namespace(RMAKER_NVS_BRIDGE_PARAMS_NAMESPACE);
-    esp_rmaker_bridge_child_handle_t a = bridge_internal_test_seed_child("A", "lid_a", "test--A");
+    esp_rmaker_bridge_child_handle_t a = bridge_internal_test_seed_child("lid_a", "test--A");
     TEST_ASSERT_NOT_NULL(a);
 
     esp_rmaker_device_t *device = __attach_device(a);
@@ -149,8 +149,8 @@ void test_bridge_param_persist_children_isolated(void)
     __setup();
     __erase_namespace(TEST_DEVICE_ID);
     __erase_namespace(RMAKER_NVS_BRIDGE_PARAMS_NAMESPACE);
-    esp_rmaker_bridge_child_handle_t a = bridge_internal_test_seed_child("A", "lid_a", "test--A");
-    esp_rmaker_bridge_child_handle_t b = bridge_internal_test_seed_child("B", "lid_b", "test--B");
+    esp_rmaker_bridge_child_handle_t a = bridge_internal_test_seed_child("lid_a", "test--A");
+    esp_rmaker_bridge_child_handle_t b = bridge_internal_test_seed_child("lid_b", "test--B");
     TEST_ASSERT_NOT_NULL(a);
     TEST_ASSERT_NOT_NULL(b);
 
