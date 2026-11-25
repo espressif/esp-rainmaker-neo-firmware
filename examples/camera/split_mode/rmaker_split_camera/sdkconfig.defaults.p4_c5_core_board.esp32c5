@@ -10,3 +10,9 @@
 # symbol, and esp_hosted resolves it to each side's own GPIO map.
 #
 CONFIG_ESP_HOSTED_P4_C5_CORE_BOARD=y
+#
+# The C5 on this board has 8 MB of flash. Two OTA slots let the P4 update the C5
+# over esp_hosted OTA.
+#
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.8mb.csv"

@@ -1,0 +1,12 @@
+# Name,   Type, SubType, Offset,    Size, Flags
+# 8 MB flash (the C5 on the ESP32-P4 + ESP32-C5 core board): two OTA slots, so
+# the P4 can update this image over esp_hosted OTA.
+# nvs, phy_init, ota_0 and fctry keep the offsets of partitions.csv. ota_0 is at
+# 0x20000, where the streaming_only overlays flash the co-processor app, and a
+# claimed node keeps its fctry data when it moves to this layout.
+nvs,      data, nvs,     0x10000,   0x6000,
+phy_init, data, phy,     0x16000,   0x1000,
+otadata,  data, ota,     0x18000,   0x2000,
+ota_0,    app,  ota_0,   0x20000,   0x3A0000,
+fctry,    data, nvs,     0x3C0000,  0x6000,
+ota_1,    app,  ota_1,   0x3D0000,  0x3A0000,

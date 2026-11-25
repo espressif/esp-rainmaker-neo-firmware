@@ -56,9 +56,12 @@ On the ESP32-P4 + ESP32-C5 core board (P4 below rev 3), build `streaming_only`
 with `sdkconfig.defaults.p4_c5_core_board.esp32p4` instead, and flash the C5
 image over the C5's own USB port.
 
-The P4 + C5 core board setup is for development only. The C5 image has a
-single factory slot and no OTA, and the P4 image does not carry it, so a C5 in
-the field has no update path.
+The C5 on the core board has 8 MB of flash. Its overlay uses
+`partitions.8mb.csv`, which has two OTA slots for an update from the P4 over
+esp_hosted OTA. The KVS SDK release that this example uses does not have the P4
+side yet, so update the C5 over its USB port. The C6 builds keep the 4 MB
+layout with a single factory slot, because the app (about 2 MB) does not fit
+twice in 4 MB.
 
 ## 3. Node credentials
 
