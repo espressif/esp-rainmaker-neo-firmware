@@ -43,6 +43,7 @@
 #include "esp_private/esp_modem_clock.h"
 #endif
 #include "host_ps_integration.h"
+#include "esp_ota_ops.h"
 
 static const char *TAG = "app_main";
 
@@ -144,6 +145,24 @@ osal_err_t app_run(void)
     if (eh_cp_init() != ESP_OK) {
         OSAL_LOGE(TAG, "Failed to initialise the hosted co-processor");
         return OSAL_ERR_FAIL;
+    }
+
+    /* The P4 can update this image over esp_hosted OTA, and app rollback is on
+     * (ESP_RMAKER_NEO_OTA_FORCE_ENABLE_ROLLBACK). A new image counts as working
+     * once hosted is up, so confirm it here.
+     * About 2 s after activate, the P4 restarts, and its start-up resets this
+     * chip. A reset while the image is still pending rolls it back. So the
+     * confirm must come first. It cannot wait for the P4 link or MQTT.
+     * An image that boots but cannot reach the P4 stays; only a USB flash
+     * recovers it. */
+    esp_ota_img_states_t ota_state;
+    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &ota_state) == ESP_OK &&
+            ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
+        if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+            OSAL_LOGI(TAG, "New image confirmed after an OTA");
+        } else {
+            OSAL_LOGE(TAG, "Failed to confirm the new image; the next reset rolls it back");
+        }
     }
 
     /* Before anything can ask the co-processor to sleep */
