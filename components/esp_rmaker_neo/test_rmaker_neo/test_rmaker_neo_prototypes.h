@@ -69,6 +69,11 @@ void test_node_config_basic(void);
 void test_node_config_param_metadata(void);
 
 /**
+ * @brief Test param "code" key in the node config.
+ */
+void test_node_config_param_code(void);
+
+/**
  * @brief Test device add/remove and related error paths.
  */
 void test_node_model_device_add_remove_and_errors(void);

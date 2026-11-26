@@ -219,8 +219,30 @@ esp_rmaker_error_t esp_rmaker_param_delete(const esp_rmaker_param_t *param)
     if (_param->unit) {
         free(_param->unit);
     }
+    if (_param->code) {
+        free(_param->code);
+    }
     __param_valid_values_free(_param->valid_values, _param->n_valid_values);
     free(_param);
+    return ESP_RMAKER_OK;
+}
+
+esp_rmaker_error_t esp_rmaker_param_add_code(const esp_rmaker_param_t *param, const char *code)
+{
+    if (!param || !code) {
+        OSAL_LOGE(TAG, "Param handle and code cannot be NULL.");
+        return ESP_RMAKER_INVALID_ARG;
+    }
+    _esp_rmaker_param_t *_param = (_esp_rmaker_param_t *)param;
+    char *dup = OSAL_STRDUP_EXTRAM(code);
+    if (!dup) {
+        OSAL_LOGE(TAG, "Failed to allocate memory for the code of param %s.", _param->id);
+        return ESP_RMAKER_NO_MEM;
+    }
+    if (_param->code) {
+        free(_param->code);
+    }
+    _param->code = dup;
     return ESP_RMAKER_OK;
 }
 

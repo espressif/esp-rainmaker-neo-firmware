@@ -512,6 +512,19 @@ esp_rmaker_error_t esp_rmaker_param_add_bounds(const esp_rmaker_param_t *param,
 esp_rmaker_error_t esp_rmaker_param_add_ui_type(const esp_rmaker_param_t *param, const char *ui_type);
 
 /**
+ * @brief Attach an optional compact wire "code" to a param, emitted in the node config.
+ *
+ * Lets a constrained transport (e.g. Sidewalk) address the param by a short code instead of
+ * its full "<device>.<param>" path. The code must be unique for each param. NULL unless set,
+ * so existing nodes are unaffected.
+ *
+ * @param[in] param Parameter handle.
+ * @param[in] code  String code to attach (copied).
+ * @return ESP_RMAKER_OK on success, else an error.
+ */
+esp_rmaker_error_t esp_rmaker_param_add_code(const esp_rmaker_param_t *param, const char *code);
+
+/**
  * @brief Add a unit to a parameter
  *
  * Declares the unit a parameter's values are reported in, so that a client can label an axis
