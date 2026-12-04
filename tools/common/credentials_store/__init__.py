@@ -82,7 +82,6 @@ def build_rm_config(rmng_outputs_source) -> dict:
     config = {
         "StackRegion": rmng_outputs["rmng-base"]["StackRegion"],
         "UserPoolId": esp_user_base_outputs["EspEndUserPoolId"],
-        "UserPoolClientId": esp_user_base_outputs["EspUserClientId"],
         "AdminUserPoolId": esp_user_base_outputs["EspAdminUserPoolId"],
         "AdminUserPoolClientId": esp_user_base_outputs["EspAdminUserPoolClientId"],
         "IdentityPoolId": rmng_outputs["rmng-base"]["IdentityPoolId"],
