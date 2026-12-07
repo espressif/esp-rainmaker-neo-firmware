@@ -35,12 +35,12 @@
  * boot.
  *
  * Reload order -- important: ``esp_rmaker_schedule_service_on_start`` runs from
- * ``esp_rmaker_start_task`` *before* MQTT comes up, and bridge children only
- * enter the pool once the remote bridge handler processes a re-announce after
- * MQTT is up. So on_start reloads the self node only; each child is reloaded
- * from its own NVS entry by ``esp_rmaker_schedule_service_on_child_added``
- * once ``esp_rmaker_bridge_add_child`` registers the slot. Because nothing is
- * materialized until its owner exists, no orphan parking is needed.
+ * ``esp_rmaker_start_task`` and reloads self and every bridge child that exists
+ * locally at that time. A child created later is reloaded from its own NVS
+ * entry by ``esp_rmaker_schedule_service_on_child_added``, which skips the
+ * reload before the start. A double reload is harmless: the build drops the
+ * node's schedules first. Because nothing is materialized until its owner
+ * exists, no orphan parking is needed.
  *
  * If a stored payload no longer builds, the node's persisted schedule version
  * is voided so the cloud's version handshake re-pushes the details (mirrors
@@ -180,7 +180,7 @@ typedef struct {
  *
  * ``node_key`` is the owning child's fixed 14-char NVS key
  * (``SHA-256(bridge_local_id)[0:7]`` hex; see
- * ::bridge_internal_child_nvs_key), or "" for the self node.
+ * ::bridge_internal_child_identity_hash), or "" for the self node.
  *
  * ``cloud_id`` is kept because the schedule's esp_schedule *name* is a one-way
  * hash of it (see ::__derive_schedule_name): it is the only way to name a
@@ -226,6 +226,9 @@ static const char *TAG = "rmng_svc_schedules";
  *  state of its own (per-node lists live in ``node->schedule``), so a flat
  *  flag is enough. */
 static bool __initialized = false;
+
+/* Set by on_start, after esp_schedule is initialized */
+static bool __started = false;
 
 #if TIME_SYNC_DECOUPLED_FLOW
 /** Whether wall-clock time is ready for schedule arming (decoupled flow).
@@ -301,7 +304,7 @@ static node_schedule_state_t *__node_sched(const esp_rmaker_node_t *node);
 /**
  * @brief Resolve an owning-node key to its node. NULL/empty resolves to
  *        the self node; otherwise matched against child NVS keys via
- *        ::bridge_internal_find_by_nvs_key.
+ *        ::bridge_internal_find_by_identity_hash.
  * @param[in] node_key  Owning child NVS key, or NULL/"" for self.
  * @return Owning node, or NULL if no matching child is registered.
  */
@@ -655,7 +658,7 @@ static const esp_rmaker_node_t *__resolve_node(const char *node_key)
         return esp_rmaker_get_node();
     }
 #ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
-    esp_rmaker_bridge_child_handle_t child = bridge_internal_find_by_nvs_key(node_key);
+    esp_rmaker_bridge_child_handle_t child = bridge_internal_find_by_identity_hash(node_key);
     if (child) {
         return bridge_internal_child_node(child);
     }
@@ -1417,7 +1420,7 @@ static esp_rmaker_error_t __build_schedule_details_for_node_locked(
     char node_key[RMAKER_NVS_KEY_LEN_MAX + 1] = {0};
 #ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
     if (local_id && local_id[0]) {
-        if (bridge_internal_compute_nvs_key(local_id, node_key, sizeof(node_key)) != ESP_RMAKER_OK) {
+        if (bridge_internal_compute_identity_hash(local_id, node_key, sizeof(node_key)) != ESP_RMAKER_OK) {
             OSAL_LOGE(TAG, "Failed to derive owner NVS key for local_id='%s'", local_id);
             return ESP_RMAKER_FAIL;
         }
@@ -1682,7 +1685,7 @@ static void __reschedule_all(void *arg)
     if (!esp_rmaker_should_do_work()) {
         return;
     }
-    esp_rmaker_node_for_each(__reschedule_node_visitor, NULL);
+    esp_rmaker_node_for_each_local(__reschedule_node_visitor, NULL);
 }
 
 static void __on_timezone_change_event_handler(void *event_handler_arg, osal_event_base_t event_base, int32_t event_id, void *event_data)
@@ -1762,6 +1765,12 @@ static esp_rmaker_error_t __unload_visitor(const esp_rmaker_node_t *node, void *
     return ESP_RMAKER_OK;
 }
 
+static esp_rmaker_error_t __reload_visitor(const esp_rmaker_node_t *node, void *priv)
+{
+    (void)priv;
+    return __reload_for_node(node);
+}
+
 /* Public function definitions *******************************************************/
 
 esp_rmaker_error_t esp_rmaker_schedule_service_init(void)
@@ -1794,14 +1803,15 @@ esp_rmaker_error_t esp_rmaker_schedule_service_deinit(void)
         OSAL_LOGW(TAG, "Failed to unregister timezone change event handler");
     }
 
-    /* Walk every node (self + ready children) and release its handles from
+    /* Walk every node (self + local children) and release its handles from
      * memory. The persisted details JSON is left intact, so the next init
      * rebuilds from it. */
-    esp_rmaker_node_for_each(__unload_visitor, NULL);
+    esp_rmaker_node_for_each_local(__unload_visitor, NULL);
 
 #if TIME_SYNC_DECOUPLED_FLOW
     __time_ready = false;
 #endif
+    __started = false;
     __initialized = false;
     return err;
 }
@@ -1819,7 +1829,7 @@ void esp_rmaker_schedule_service_arm_all(void)
      * trigger's next-fire off the (now synced) wall clock, so with
      * __time_ready set every handle arms with a correct fire time. */
     __time_ready = true;
-    esp_rmaker_node_for_each(__reschedule_node_visitor, NULL);
+    esp_rmaker_node_for_each_local(__reschedule_node_visitor, NULL);
 }
 #endif /* TIME_SYNC_DECOUPLED_FLOW */
 
@@ -1832,7 +1842,7 @@ esp_rmaker_error_t esp_rmaker_schedule_service_on_start(void)
 
     /* Make sure any stale memory handles from a previous run are released
      * before we rebuild from the persisted details. */
-    esp_rmaker_node_for_each(__unload_visitor, NULL);
+    esp_rmaker_node_for_each_local(__unload_visitor, NULL);
 
     /* esp_schedule runs with NVS disabled: this service persists the details
      * JSON itself (see the file header), because esp_schedule stores only the
@@ -1847,10 +1857,9 @@ esp_rmaker_error_t esp_rmaker_schedule_service_on_start(void)
     (void)esp_schedule_init_with_config(esp_schedule_port_osal_get(),
                                         false /* enable_nvs */, NULL, NULL);
 
-    /* Rebuild the self node from its stored payload. Bridge children are not
-     * in the pool yet (they arrive after MQTT is up), so each one is reloaded
-     * by ::esp_rmaker_schedule_service_on_child_added instead. */
-    (void)__reload_for_node(esp_rmaker_get_node());
+    /* Rebuild every node from its stored payload, also the bridge children created before the start */
+    __started = true;
+    esp_rmaker_node_for_each_local(__reload_visitor, NULL);
 
     return ESP_RMAKER_OK;
 }
@@ -1955,16 +1964,8 @@ void esp_rmaker_schedule_service_erase_node(const esp_rmaker_node_t *node)
 #ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
 void esp_rmaker_schedule_service_on_child_added(esp_rmaker_bridge_child_handle_t child)
 {
-    /* Rebuild this child's schedules from its persisted details JSON now that
-     * the slot is in the pool with a resolvable node.
-     *
-     * on_start cannot do this: it runs before MQTT is up, and bridge children
-     * only enter the pool once the remote bridge handler processes a
-     * re-announce. Nor can the cloud rescue the path -- schedule details are
-     * version-gated, so a child whose details were never rebuilt locally would
-     * not be re-pushed. Replaying our own stored JSON here is what survives a
-     * parent restart-without-reset. */
-    if (!child || !__initialized) {
+    /* Before the start, on_start rebuilds the child; the cloud does not re-push version-gated details */
+    if (!child || !__initialized || !__started) {
         return;
     }
     esp_rmaker_node_t *node = bridge_internal_child_node(child);

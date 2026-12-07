@@ -71,12 +71,10 @@ esp_rmaker_error_t esp_rmaker_schedule_service_deinit(void);
  * @brief On start, rebuild the self node's schedules from NVS.
  *
  * Initializes esp_schedule with NVS disabled, then replays the self node's
- * persisted details JSON through the normal build path. Bridge children are
- * not in the pool yet at this point (they arrive only after MQTT is up), so
- * each child is rebuilt from its own stored payload by
- * ::esp_rmaker_schedule_service_on_child_added once
- * ::esp_rmaker_bridge_add_child registers the slot. Nothing is materialized
- * before its owning node exists, so no orphan parking is needed.
+ * persisted details JSON through the normal build path, for self and for each
+ * bridge child that exists locally. A child created later is rebuilt from its
+ * own stored payload by ::esp_rmaker_schedule_service_on_child_added. Nothing
+ * is materialized before its owning node exists, so no orphan parking is needed.
  *
  * A stored payload that no longer builds voids that node's persisted
  * schedule version so the cloud re-pushes; it is not a fatal boot error.
@@ -156,7 +154,7 @@ void esp_rmaker_schedule_service_erase_node(const esp_rmaker_node_t *node);
 #ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
 /**
  * @brief Rebuild ``child``'s schedules from its persisted details JSON,
- *        now that the child slot is registered and its node resolvable.
+ *        now that the child slot exists and its node is resolvable.
  * @param[in] child Newly added child handle.
  */
 void esp_rmaker_schedule_service_on_child_added(esp_rmaker_bridge_child_handle_t child);

@@ -44,17 +44,16 @@ static esp_rmaker_error_t __derive_key(esp_rmaker_bridge_child_handle_t child, _
     if (!child || !out) {
         return ESP_RMAKER_INVALID_ARG;
     }
-    const char *nvs_key = bridge_internal_child_nvs_key(child);
-    if (!nvs_key || nvs_key[0] == '\0') {
+    const char *identity_hash = bridge_internal_child_identity_hash(child);
+    if (!identity_hash || identity_hash[0] == '\0') {
         return ESP_RMAKER_INVALID_ARG;
     }
-    /* The slot's nvs_key is already SHA-256(local_id) hex-encoded and
-     * NUL-terminated within the cap; just copy it across. */
-    size_t n = strlen(nvs_key);
+    /* The identity hash also serves as the NVS key of the child */
+    size_t n = strlen(identity_hash);
     if (n > RMAKER_NVS_KEY_LEN_MAX) {
         return ESP_RMAKER_INVALID_ARG;
     }
-    memcpy(out->buf, nvs_key, n);
+    memcpy(out->buf, identity_hash, n);
     out->buf[n] = '\0';
     return ESP_RMAKER_OK;
 }

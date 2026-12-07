@@ -69,7 +69,7 @@ typedef enum {
 
     /* Bridge Events ***************************************************************/
 
-    /** A bridged child Thing has been created on the cloud and is ready to use.
+    /** The cloud registered a bridged child. Posted once per registration, that is, once per boot.
      * Event data: ``esp_rmaker_event_bridge_child_added_t *`` (see esp_rmaker_bridge.h).
      */
     RMAKER_EVENT_BRIDGE_CHILD_ADDED,
@@ -79,7 +79,8 @@ typedef enum {
      */
     RMAKER_EVENT_BRIDGE_CHILD_REMOVED,
 
-    /** Add-child cloud request failed (error response or timeout).
+    /** One registration attempt of a bridged child failed (error response or timeout).
+     * The child stays, and the SDK retries; see the bridge page of the specs for the retry.
      * Event data: ``esp_rmaker_event_bridge_child_failed_t *``.
      */
     RMAKER_EVENT_BRIDGE_CHILD_ADD_FAILED,

@@ -35,8 +35,8 @@ menu "ESP RainMaker Neo Common Component Configuration"
 
         config ESP_RMAKER_NEO_WORK_QUEUE_TASK_QUEUE_SIZE
             int "Task queue size"
-            default 64
             default 256 if ESP_RMAKER_NEO_BRIDGE_ENABLE
+            default 64
             range 10 10240
             help
                 Maximum number of tasks the work queue can hold.

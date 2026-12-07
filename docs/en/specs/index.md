@@ -9,6 +9,7 @@ For **setup, building, and factory provisioning**, see the [firmware guides](htt
 - [Initialization and Startup Sequence](initialization.md) -- component initialization order, prerequisites, failure points, and the overall firmware flow sequence diagram. Start here to understand how the node boots and initializes.
 - [Node Configuration](configuration.md) -- node configuration payload format, including device and service definitions, parameters, attributes and metadata.
 - [State Management](state_management.md) -- incoming state modifications (parameter updates from cloud/apps), outgoing state reporting (shadow updates), online/offline state management, named and indexed shadows, and shadow migration on group changes.
+- [Bridge](bridge.md) -- bridged child devices: the local and cloud lifecycle of a child, its registration in the cloud, and the registration errors.
 - [Timeseries Data Collection](data_collection.md) -- timeseries data collection (publishing timestamped parameter values) and direct notifications from node to cloud.
 - [Network Provisioning](provisioning.md) -- network provisioning and user-node association: the provisioning sequence, the challenge-response endpoint, and protobuf message formats.
 - [Local Control Endpoint Protocol](local_ctrl_endpoint_protocol.md) -- the wire protocol for the local control

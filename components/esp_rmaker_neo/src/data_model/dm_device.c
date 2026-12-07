@@ -37,6 +37,11 @@
 /* State change management includes */
 #include "network/state_changes.h"
 
+#ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
+/* Bridge includes */
+#include "bridge/bridge_internal.h"
+#endif
+
 /* Global variables ******************************************************************/
 
 static const char *TAG = "rmng_dm_device";
@@ -136,6 +141,43 @@ device_create_err:
     return NULL;
 }
 
+#ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
+/* Erases the param keys of a bridge child device; other children share the namespace */
+static esp_rmaker_error_t __clear_child_stored_values(const _esp_rmaker_device_t *device)
+{
+    osal_storage_handle_t handle;
+    osal_err_t nvs_err = osal_storage_open(RMAKER_NVS_PART_NAME, RMAKER_NVS_BRIDGE_PARAMS_NAMESPACE,
+                                           OSAL_STORAGE_OPEN_READWRITE, &handle);
+    if (nvs_err == OSAL_ERR_NVS_NAMESPACE_NOT_FOUND) {
+        return ESP_RMAKER_OK;
+    }
+    if (nvs_err != OSAL_ERR_OK) {
+        OSAL_LOGE(TAG, "Failed to open NVS for device %s: %d", device->id, nvs_err);
+        return ESP_RMAKER_FAIL;
+    }
+    for (const _esp_rmaker_param_t *param = device->params; param && nvs_err == OSAL_ERR_OK; param = param->next) {
+        esp_rmaker_param_nvs_loc_t loc;
+        if (esp_rmaker_param_nvs_loc(param, &loc) != ESP_RMAKER_OK) {
+            nvs_err = OSAL_ERR_FAIL;
+            break;
+        }
+        nvs_err = osal_storage_erase(handle, loc.key);
+        if (nvs_err == OSAL_ERR_NVS_KEY_NOT_FOUND) {
+            nvs_err = OSAL_ERR_OK;
+        }
+    }
+    if (nvs_err == OSAL_ERR_OK) {
+        nvs_err = osal_storage_commit(handle);
+    }
+    osal_storage_close(handle);
+    if (nvs_err != OSAL_ERR_OK) {
+        OSAL_LOGE(TAG, "Failed to erase NVS for device %s: %d", device->id, nvs_err);
+        return ESP_RMAKER_FAIL;
+    }
+    return ESP_RMAKER_OK;
+}
+#endif
+
 /* Public functions *******************************************************/
 
 esp_rmaker_error_t esp_rmaker_device_clear_stored_values(const esp_rmaker_device_t *device)
@@ -144,6 +186,11 @@ esp_rmaker_error_t esp_rmaker_device_clear_stored_values(const esp_rmaker_device
     if (!_device || !_device->id) {
         return ESP_RMAKER_INVALID_ARG;
     }
+#ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
+    if (bridge_internal_child_from_node(_device->parent)) {
+        return __clear_child_stored_values(_device);
+    }
+#endif
 
     osal_err_t nvs_err;
     osal_storage_handle_t handle;
@@ -215,6 +262,56 @@ esp_rmaker_error_t esp_rmaker_device_delete(const esp_rmaker_device_t *device)
     return ESP_RMAKER_INVALID_ARG;
 }
 
+static void __param_load_stored_value(_esp_rmaker_device_t *_device, _esp_rmaker_param_t *_param)
+{
+    const esp_rmaker_node_t *lnode = _device->parent;
+    esp_rmaker_param_val_t stored_val;
+    stored_val.type = _param->val.type;
+    esp_rmaker_error_t stored_err = esp_rmaker_param_get_stored_value(_param, &stored_val);
+    if (stored_err == ESP_RMAKER_OK && stored_val.type == RMAKER_VAL_TYPE_STRING &&
+            !esp_rmaker_str_is_utf8(stored_val.val.s)) {
+        OSAL_LOGW(TAG, "Stored value of param %s is not UTF-8. Using the default.", _param->id);
+        free(stored_val.val.s);
+        stored_err = ESP_RMAKER_FAIL;
+    }
+    if (stored_err == ESP_RMAKER_OK) {
+        esp_rmaker_node_lock(lnode);
+        if ((_param->val.type == RMAKER_VAL_TYPE_STRING) || (_param->val.type == RMAKER_VAL_TYPE_OBJECT)
+                || (_param->val.type == RMAKER_VAL_TYPE_ARRAY)) {
+            if (_param->val.val.s) {
+                free(_param->val.val.s);
+            }
+        }
+        _param->val = stored_val;
+        esp_rmaker_node_unlock(lnode);
+        /* Invoke the callback once with the stored value, so that the app can initialise */
+        if (_device->bulk_write_cb) {
+            /* Skip ESP_RMAKER_PARAM_NAME, which has special handling internally */
+            if (!(_param->type && strcmp(_param->type, ESP_RMAKER_PARAM_NAME) == 0)) {
+                esp_rmaker_write_ctx_t ctx = {
+                    .src = ESP_RMAKER_REQ_SRC_INIT,
+                };
+                esp_rmaker_param_write_req_t write_req = {
+                    .param = (esp_rmaker_param_t *)_param,
+                    .val = stored_val,
+                };
+                _device->bulk_write_cb((esp_rmaker_device_t *)_device, &write_req, 1, _device->priv_data, &ctx);
+            }
+        }
+    } else {
+        esp_rmaker_param_store_value(_param);
+    }
+}
+
+void esp_rmaker_device_load_stored_values(_esp_rmaker_device_t *device)
+{
+    for (_esp_rmaker_param_t *param = device->params; param; param = param->next) {
+        if (param->prop_flags & PROP_FLAG_PERSIST) {
+            __param_load_stored_value(device, param);
+        }
+    }
+}
+
 esp_rmaker_error_t esp_rmaker_device_add_param(const esp_rmaker_device_t *device, const esp_rmaker_param_t *param)
 {
     if (!device || !param) {
@@ -253,55 +350,9 @@ esp_rmaker_error_t esp_rmaker_device_add_param(const esp_rmaker_device_t *device
     if (lnode) {
         esp_rmaker_node_unlock(lnode);
     }
-    /* We check the stored value here, and not during param creation, because a parameter
-     * in itself isn't unique. However, it is unique within a given device and hence can
-     * be uniquely represented in storage only when added to a device.
-     */
-    esp_rmaker_param_val_t stored_val;
-    stored_val.type = _new_param->val.type;
-    if (_new_param->prop_flags & PROP_FLAG_PERSIST) {
-        esp_rmaker_error_t stored_err = esp_rmaker_param_get_stored_value(_new_param, &stored_val);
-        if (stored_err == ESP_RMAKER_OK && stored_val.type == RMAKER_VAL_TYPE_STRING &&
-                !esp_rmaker_str_is_utf8(stored_val.val.s)) {
-            OSAL_LOGW(TAG, "Stored value of param %s is not UTF-8. Using the default.", _new_param->id);
-            free(stored_val.val.s);
-            stored_err = ESP_RMAKER_FAIL;
-        }
-        if (stored_err == ESP_RMAKER_OK) {
-            if (lnode) {
-                esp_rmaker_node_lock(lnode);
-            }
-            if ((_new_param->val.type == RMAKER_VAL_TYPE_STRING) || (_new_param->val.type == RMAKER_VAL_TYPE_OBJECT)
-                    || (_new_param->val.type == RMAKER_VAL_TYPE_ARRAY)) {
-                if (_new_param->val.val.s) {
-                    free(_new_param->val.val.s);
-                }
-            }
-            _new_param->val = stored_val;
-            if (lnode) {
-                esp_rmaker_node_unlock(lnode);
-            }
-            /* The device callback should be invoked once with the stored value, so
-             * that applications can do initialisations as required.
-             */
-            if (_device->bulk_write_cb) {
-                /* However, the callback should be invoked, only if the parameter is not
-                 * of type ESP_RMAKER_PARAM_NAME, as it has special handling internally.
-                 */
-                if (!(_new_param->type && strcmp(_new_param->type, ESP_RMAKER_PARAM_NAME) == 0)) {
-                    esp_rmaker_write_ctx_t ctx = {
-                        .src = ESP_RMAKER_REQ_SRC_INIT,
-                    };
-                    esp_rmaker_param_write_req_t write_req = {
-                        .param = (esp_rmaker_param_t *)param,
-                        .val = stored_val,
-                    };
-                    _device->bulk_write_cb(device, &write_req, 1, _device->priv_data, &ctx);
-                }
-            }
-        } else {
-            esp_rmaker_param_store_value(_new_param);
-        }
+    /* Unattached devices load at esp_rmaker_node_add_device(), when the namespace is known */
+    if (lnode && (_new_param->prop_flags & PROP_FLAG_PERSIST)) {
+        __param_load_stored_value(_device, _new_param);
     }
     OSAL_LOGD(TAG, "Param %s added in %s", _new_param->id, _device->id);
     return ESP_RMAKER_OK;

@@ -60,14 +60,14 @@
  * follows is documented per sub-command in the bridge handler. Handles
  * are 32-bit unsigned integers encoded as decimal ASCII in the payload. */
 
-#define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_ADD_CHILD         'a' // add_child: <suffix>|<bridge_local_id>|<timeout_ms>|
-#define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_ADD_CHILD_NO_ACK  'A' // add_child_no_ack: <suffix>|<bridge_local_id>| (returns immediately after esp_rmaker_bridge_add_child; caller polls list_children to confirm READY)
+#define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_ADD_CHILD         'a' // add_child: <bridge_local_id>|<timeout_ms>| (handle when REGISTERED; a stop error removes the child and replies error; after a timeout the child stays)
+#define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_ADD_CHILD_NO_ACK  'A' // add_child_no_ack: <bridge_local_id>| (returns immediately after esp_rmaker_bridge_add_child; caller polls list_children to confirm REGISTERED)
 #define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_REMOVE_CHILD      'r' // remove_child: <handle>|<timeout_ms>|
 #define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_MARK_ONLINE       'o' // mark_online: <handle>|<0|1>|
 #define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_CHILD_THING_NAME  'n' // child_thing_name: <handle>|
 #define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_CHILD_LOCAL_ID    'l' // child_local_id: <handle>|
 #define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_CHILD_GROUP_INFO  'G' // child_group_info: <handle>|
-#define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_LIST_CHILDREN     'L' // list_children: <start>|<count>| (paginated; count clamped firmware-side)
+#define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_LIST_CHILDREN     'L' // list_children: <start>|<count>| (registered children only; paginated; count clamped firmware-side)
 #define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_COMMIT_DEVICES    'c' // commit_devices: <handle>|
 #define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_CHILD_FILL_INFO   'i' // child_fill_info: <handle>|<name>|<type>|<fw_version>|<model>|
 #define RMAKER_HOST_CTRL_BRIDGE_SUB_CHAR_CHILD_ADD_PARAM   '+' // child_add_param: <handle>| + self add_param fields

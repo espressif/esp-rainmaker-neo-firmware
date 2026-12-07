@@ -443,7 +443,7 @@ static void __esp_rmaker_mqtt_cloud_on_complete_event_handler(void *event_handle
             /* Fire-and-forget: a per-child cloud-info publish failure
              * does not trigger the self-only cloud-setup retry. The
              * bridge's RMAKER_MQTT_EVENT_CONNECTED handler re-fires the
-             * event bundle for every READY child on the next connect,
+             * event bundle for every registered child on the next connect,
              * which is the recovery path. */
             if (status != OSAL_ERR_OK) {
                 OSAL_LOGW(TAG, "Bridge child cloud-info publish failed: %d (will retry on next reconnect)", status);
@@ -1797,7 +1797,20 @@ void esp_rmaker_node_for_each(esp_rmaker_node_visitor_t visitor, void *priv)
         (void)visitor(priv_data.node, priv);
     }
 #ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
-    bridge_internal_for_each_ready_node(visitor, priv);
+    bridge_internal_for_each_registered_node(visitor, priv);
+#endif
+}
+
+void esp_rmaker_node_for_each_local(esp_rmaker_node_visitor_t visitor, void *priv)
+{
+    if (!visitor) {
+        return;
+    }
+    if (priv_data.node) {
+        (void)visitor(priv_data.node, priv);
+    }
+#ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
+    bridge_internal_for_each_local_node(visitor, priv);
 #endif
 }
 

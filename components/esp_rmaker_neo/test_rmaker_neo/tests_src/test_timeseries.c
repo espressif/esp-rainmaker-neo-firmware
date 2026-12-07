@@ -756,7 +756,7 @@ void test_timeseries_removed_child_entry_is_dropped(void)
     esp_rmaker_runtime_gate_set_active(true);
     esp_rmaker_topic_ctx_self_group_confirmed(esp_rmaker_core_connection_gen());
 
-    esp_rmaker_bridge_child_handle_t child = bridge_internal_test_seed_child("A", "lid_a", "test--A");
+    esp_rmaker_bridge_child_handle_t child = bridge_internal_test_seed_child("lid_a", "test--A");
     TEST_ASSERT_NOT_NULL(child);
     __timeseries_data_t orphan = __create_test_data("orphan", esp_rmaker_int(0), false, TEST_TIMESTAMP_BASE);
     orphan.topic_ctx = esp_rmaker_node_topic_ctx(bridge_internal_child_node(child));

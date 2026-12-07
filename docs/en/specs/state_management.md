@@ -87,7 +87,7 @@ The cloud sets `online = false` when it detects the node has disconnected (via A
 
 ### Shadows
 
-State reporting is done by reporting on **two AWS IoT shadows** per node. (With `CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE`, each bridged child is a cloud Thing of its own and so has its own pair of shadows, reported over the bridge's connection.)
+State reporting is done by reporting on **two AWS IoT shadows** per node. (With `CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE`, each bridged child is a cloud Thing of its own and so has its own pair of shadows, reported over the bridge's connection. A child reports state only after the cloud registers it, and its first report is a full report; see [Bridge](bridge.md#child-states).)
 
 #### Shadow Update Behavior
 

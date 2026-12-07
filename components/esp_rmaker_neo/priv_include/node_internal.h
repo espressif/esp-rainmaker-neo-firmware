@@ -261,13 +261,18 @@ esp_rmaker_error_t esp_rmaker_node_delete(const esp_rmaker_node_t *p_node);
 typedef esp_rmaker_error_t (*esp_rmaker_node_visitor_t)(const esp_rmaker_node_t *node, void *priv);
 
 /**
- * @brief Iterate self + every READY bridge child node.
+ * @brief Iterate self + every bridge child node that the cloud registered.
  *
- * Visitor is called with the self node first, then with each ready child
+ * Visitor is called with the self node first, then with each registered child
  * node (in slot-pool order). Bridge mutex is taken around child iteration
  * but released around the self-node visit.
  */
 void esp_rmaker_node_for_each(esp_rmaker_node_visitor_t visitor, void *priv);
+
+/**
+ * @brief Iterate self + every bridge child node that exists locally, in all cloud states.
+ */
+void esp_rmaker_node_for_each_local(esp_rmaker_node_visitor_t visitor, void *priv);
 
 /**
  * @brief Get the topic ctx embedded in this node.

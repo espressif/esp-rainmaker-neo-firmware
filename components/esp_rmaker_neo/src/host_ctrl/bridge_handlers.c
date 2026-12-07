@@ -292,16 +292,15 @@ static void __on_bridge_child_event(esp_rmaker_bridge_child_handle_t child,
 
 static void __handle_add_child(uint8_t *payload, size_t payload_length)
 {
-    /* Format: <suffix>|<bridge_local_id>|<timeout_ms>| */
-    char *d[3];
-    if (!esp_rmaker_host_ctrl_find_and_nullify_delimiters(payload, payload_length, d, 3)) {
+    /* Format: <bridge_local_id>|<timeout_ms>| */
+    char *d[2];
+    if (!esp_rmaker_host_ctrl_find_and_nullify_delimiters(payload, payload_length, d, 2)) {
         OSAL_LOGE(TAG, "add_child: invalid delimiter count");
         esp_rmaker_host_ctrl_send_response(RMAKER_HOST_CTRL_RESPONSE_CHAR_INVALID);
         return;
     }
-    const char *suffix   = (const char *)payload;
-    const char *local_id = d[0] + 1;
-    int timeout_ms = atoi(d[1] + 1);
+    const char *local_id = (const char *)payload;
+    int timeout_ms = atoi(d[0] + 1);
     if (timeout_ms <= 0 || timeout_ms > BRIDGE_HOST_CTRL_WAIT_MAX_MS) {
         esp_rmaker_host_ctrl_send_response(RMAKER_HOST_CTRL_RESPONSE_CHAR_INVALID);
         return;
@@ -309,25 +308,26 @@ static void __handle_add_child(uint8_t *payload, size_t payload_length)
 
     __init_once();
 
-    esp_rmaker_error_t err = esp_rmaker_bridge_add_child(suffix, local_id);
+    esp_rmaker_error_t err = esp_rmaker_bridge_add_child(local_id);
     if (err != ESP_RMAKER_OK) {
         OSAL_LOGE(TAG, "esp_rmaker_bridge_add_child failed: %d", (int)err);
         esp_rmaker_host_ctrl_send_response(RMAKER_HOST_CTRL_RESPONSE_CHAR_ERROR);
         return;
     }
 
-    /* Poll for the child to reach READY (state transition driven by
-     * the bridgeAck dispatcher). thing_name alone is not sufficient
-     * because publish_add_child sets thing_name BEFORE publish - slot
-     * is still PENDING_ADD at that point. The bridge is idempotent on
-     * duplicate local_ids, so this also covers the already-known
-     * no-op path. */
+    /* Poll for REGISTERED; create sets thing_name before the registration, so it is not enough */
     int elapsed = 0;
     esp_rmaker_bridge_child_handle_t child = NULL;
     const char *thing_name = NULL;
     while (elapsed <= timeout_ms) {
         child = bridge_internal_find_by_local_id(local_id);
-        if (child && child->state == RMNG_BRIDGE_CHILD_STATE_READY) {
+        if (bridge_internal_child_register_stopped(child)) {
+            /* The host has no handle for this child, so a stopped registration removes it */
+            (void)esp_rmaker_bridge_remove_child_by_local_id(local_id);
+            esp_rmaker_host_ctrl_send_response(RMAKER_HOST_CTRL_RESPONSE_CHAR_ERROR);
+            return;
+        }
+        if (esp_rmaker_bridge_child_get_cloud_state(child) == ESP_RMAKER_BRIDGE_CHILD_REGISTERED) {
             thing_name = esp_rmaker_bridge_child_thing_name(child);
             if (thing_name != NULL) {
                 break;
@@ -380,24 +380,23 @@ static void __handle_add_child(uint8_t *payload, size_t payload_length)
 
 /* Fire-and-forget add_child. Returns OK immediately after the bridge
  * SDK accepts the add. Caller is expected to poll list_children to
- * confirm READY across the batch. Use when registering large pools
+ * confirm REGISTERED across the batch. Use when registering large pools
  * (e.g. the stress test) where serializing one bridgeAck round-trip
  * per child is the wall-time bottleneck. */
 static void __handle_add_child_no_ack(uint8_t *payload, size_t payload_length)
 {
-    /* Format: <suffix>|<bridge_local_id>| */
-    char *d[2];
-    if (!esp_rmaker_host_ctrl_find_and_nullify_delimiters(payload, payload_length, d, 2)) {
+    /* Format: <bridge_local_id>| */
+    char *d[1];
+    if (!esp_rmaker_host_ctrl_find_and_nullify_delimiters(payload, payload_length, d, 1)) {
         OSAL_LOGE(TAG, "add_child_no_ack: invalid delimiter count");
         esp_rmaker_host_ctrl_send_response(RMAKER_HOST_CTRL_RESPONSE_CHAR_INVALID);
         return;
     }
-    const char *suffix   = (const char *)payload;
-    const char *local_id = d[0] + 1;
+    const char *local_id = (const char *)payload;
 
     __init_once();
 
-    esp_rmaker_error_t err = esp_rmaker_bridge_add_child(suffix, local_id);
+    esp_rmaker_error_t err = esp_rmaker_bridge_add_child(local_id);
     if (err != ESP_RMAKER_OK) {
         OSAL_LOGE(TAG, "esp_rmaker_bridge_add_child failed: %d", (int)err);
         esp_rmaker_host_ctrl_send_response(RMAKER_HOST_CTRL_RESPONSE_CHAR_ERROR);
@@ -405,9 +404,9 @@ static void __handle_add_child_no_ack(uint8_t *payload, size_t payload_length)
     }
 
     /* Child is in the bridge pool immediately after the SDK accepts
-     * (state may still be PENDING_ADD). Allocate / find the table slot
+     * (it may not be registered yet). Allocate / find the table slot
      * now so list_children can later surface this child once it reaches
-     * READY. */
+     * REGISTERED. */
     esp_rmaker_bridge_child_handle_t child = bridge_internal_find_by_local_id(local_id);
     if (!child) {
         esp_rmaker_host_ctrl_send_response(RMAKER_HOST_CTRL_RESPONSE_CHAR_ERROR);
@@ -486,7 +485,7 @@ static void __handle_remove_child(uint8_t *payload, size_t payload_length)
     bool gone = false;
     bool failed = false;
     while (elapsed <= timeout_ms) {
-        /* A failed removeChild publish sets the child back to READY */
+        /* A failed removeChild publish keeps the child */
         if (!local_id_copy || !bridge_internal_remove_pending_by_local_id(local_id_copy)) {
             gone = !local_id_copy || bridge_internal_find_by_local_id(local_id_copy) == NULL;
             failed = !gone;
@@ -629,8 +628,8 @@ static esp_rmaker_error_t __list_visitor(esp_rmaker_bridge_child_handle_t child,
         thing_name = "";
     }
 
-    /* Entry format: <handle>:<thing_name>. The visitor only walks ready
-     * children, so a state suffix would always be "ready" - omit it. */
+    /* Entry format: <handle>:<thing_name>. The visitor only walks registered
+     * children, so a state suffix would always be "registered" - omit it. */
     int written = snprintf(ctx->buf + ctx->len, ctx->cap - ctx->len,
                            "%s%" PRIu32 ":%s",
                            ctx->emitted == 0 ? "" : ",", handle, thing_name);
@@ -682,7 +681,7 @@ static void __handle_list_children(uint8_t *payload, size_t payload_length)
         .skip = (size_t)start, .limit = (size_t)count, .seen = 0, .emitted = 0,
     };
     buf[0] = '\0';
-    bridge_internal_for_each_ready_child(__list_visitor, &ctx);
+    bridge_internal_for_each_registered_child(__list_visitor, &ctx);
     if (ctx.overflow) {
         OSAL_LOGE(TAG, "list_children: payload buffer overflow");
         esp_rmaker_host_ctrl_send_response(RMAKER_HOST_CTRL_RESPONSE_CHAR_ERROR);

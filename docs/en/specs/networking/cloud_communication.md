@@ -181,7 +181,7 @@ Only present when `CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE` is set (default off). A 
 
 * - ``addChild``
   - ``{"request_id": "...", "child_suffix": "...", "child_local_id": "..."}``
-  - Ask the cloud to create a Thing for a bridged child
+  - Ask the cloud to create a Thing for a bridged child. The SDK derives ``child_suffix`` from ``child_local_id``; see [Child thing name](../bridge.md#child-thing-name)
 
 * - ``removeChild``
   - ``{"request_id": "...", "child_node_id": "..."}``
@@ -200,3 +200,5 @@ Responses arrive on `from_cloud` as a `bridgeAck` event, correlated by `request_
 ```
 
 An ack whose `request_id` does not match a pending request is ignored (duplicate or stale ack). All other events (`getGroupInfo`, `setNodeConfig`, …) work per-child unchanged, addressed via the child's own topics.
+
+The bridge sends `addChild` again for each child after each boot, and after a failed `addChild`. The retry depends on the error; see [Registration errors](../bridge.md#registration-errors).

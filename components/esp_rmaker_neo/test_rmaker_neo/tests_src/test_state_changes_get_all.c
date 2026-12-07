@@ -116,7 +116,7 @@ void test_get_all_filters_by_child_ctx(void)
     TEST_ASSERT_EQUAL(ESP_RMAKER_OK, esp_rmaker_node_add_device(node, self_dev));
 
     /* Child-owned device on the child's own node. */
-    esp_rmaker_bridge_child_handle_t child = bridge_internal_test_seed_child("a", "lid-a", "parent--a");
+    esp_rmaker_bridge_child_handle_t child = bridge_internal_test_seed_child("lid-a", "parent--a");
     TEST_ASSERT_NOT_NULL(child);
     esp_rmaker_node_t *child_node = esp_rmaker_bridge_child_node(child);
     TEST_ASSERT_NOT_NULL(child_node);
@@ -170,7 +170,7 @@ void test_get_all_unknown_ctx_returns_zero(void)
     TEST_ASSERT_EQUAL(ESP_RMAKER_OK, esp_rmaker_node_add_device(node, self_dev));
 
     /* Seed a child but don't attach any device to it. */
-    esp_rmaker_bridge_child_handle_t child = bridge_internal_test_seed_child("a", "lid-a", "parent--a");
+    esp_rmaker_bridge_child_handle_t child = bridge_internal_test_seed_child("lid-a", "parent--a");
     TEST_ASSERT_NOT_NULL(child);
     esp_rmaker_node_t *child_node = esp_rmaker_bridge_child_node(child);
 

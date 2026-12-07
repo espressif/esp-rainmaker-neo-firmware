@@ -78,7 +78,7 @@ Used in [details maintenance](#details-maintenance):
 - **Each schedule has exactly one trigger.** The `triggers` array is accepted, but only **index 0** is applied; further entries are **dropped** (the node logs a warning). To express what would have been several triggers, send **several schedules**, each with its own `id`.
 - **Schedules are removed once they can no longer fire** — see [Schedule lifetime](#schedule-lifetime).
 
-The NVS key for a schedule is *not* the `id` value: it is the lowercase hex of the first 7 bytes of `SHA-256("<owner_id>" ":" "<id>")`, i.e. 14 characters, which keeps the key inside the platform's NVS key length limit. `<owner_id>` is empty for the device's own schedules and the bridged child's local id otherwise, so a child cannot collide with the device on the same `id`.
+The NVS key for a schedule is *not* the `id` value: it is the lowercase hex of the first 7 bytes of `SHA-256("<owner_id>" ":" "<id>")`, i.e. 14 characters, which keeps the key inside the platform's NVS key length limit. `<owner_id>` is empty for the device's own schedules and the bridged child's local id otherwise, so a child cannot collide with the device on the same `id`. A bridged child's schedules from NVS run before the cloud registers the child (see [Bridge](../bridge.md#child-states)).
 
 Migrating from classic ESP RainMaker scheduling: the four points above are the behavioural differences to account for.
 

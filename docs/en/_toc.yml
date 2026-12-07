@@ -9,6 +9,7 @@ subtrees:
               - file: specs/initialization
               - file: specs/configuration
               - file: specs/state_management
+              - file: specs/bridge
               - file: specs/data_collection
               - file: specs/provisioning
               - file: specs/local_ctrl_endpoint_protocol

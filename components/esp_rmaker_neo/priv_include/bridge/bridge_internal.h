@@ -30,7 +30,9 @@
 #include "json_parser.h"
 #include "network/mqtt_topics.h"
 #include "node_internal.h"
+#include "constants/bridge.h"
 #include "constants/nvs.h"
+#include "osal_ticks.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -39,13 +41,21 @@ extern "C" {
 /* Child handle internal layout *********************************************/
 
 /**
- * @brief Lifecycle state of a child handle.
+ * @brief Local state of a child; the cloud state is separate (::esp_rmaker_bridge_child_cloud_state_t).
  */
 typedef enum {
-    RMNG_BRIDGE_CHILD_STATE_PENDING_ADD = 0, /**< add_child sent, awaiting bridgeAck. */
-    RMNG_BRIDGE_CHILD_STATE_READY,           /**< Cloud confirmed; child usable. */
-    RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE,  /**< remove_child sent, awaiting ack. */
+    ESP_RMAKER_BRIDGE_CHILD_STATE_ACTIVE = 0, /**< The child is in use. */
+    ESP_RMAKER_BRIDGE_CHILD_STATE_REMOVING,   /**< remove_child was called; the remove ends by the cloud state. */
 } esp_rmaker_bridge_child_state_t;
+
+/**
+ * @brief Why an UNREGISTERED child does not send addChild now.
+ */
+typedef enum {
+    ESP_RMAKER_BRIDGE_REGISTER_HOLD_NONE = 0, /**< Sends when the gate is open and the backoff delay is over. */
+    ESP_RMAKER_BRIDGE_REGISTER_HOLD_GROUP,    /**< Waits for a self getGroupInfo with a primary group. */
+    ESP_RMAKER_BRIDGE_REGISTER_HOLD_STOP,     /**< Waits for the app to create the child again. */
+} esp_rmaker_bridge_register_hold_t;
 
 /**
  * @brief Per-child in-memory version-handshake progress for the
@@ -75,12 +85,16 @@ typedef struct {
  * All mutable fields are guarded by the bridge mutex.
  */
 struct esp_rmaker_bridge_child {
-    char *thing_name;                          /**< ``<parent>--<suffix>`` (NULL until ack). */
+    char *thing_name;                          /**< ``<parent>--<suffix>``, set at create. */
     char *bridge_local_id;                     /**< Caller-supplied protocol id. */
-    char *child_suffix;                        /**< Suffix portion (for pending-add diagnostics). */
     char *group_info_str;                      /**< ``<primary>[-<sg>-...]``, "" until first getGroupInfo. */
-    char nvs_key[RMAKER_NVS_KEY_LEN_MAX + 1];  /**< Derived NVS key (SHA-256(local_id) first 7 bytes, hex-encoded). NUL-terminated, exactly 14 chars + NUL. */
-    esp_rmaker_bridge_child_state_t state;
+    char identity_hash[RMAKER_BRIDGE_IDENTITY_HASH_BUF_SIZE]; /**< Hex of SHA-256(local_id)[0:7]; the thing name suffix and the NVS key. */
+    esp_rmaker_bridge_child_cloud_state_t cloud_state;     /**< Cloud registration state. RAM-only. */
+    esp_rmaker_bridge_register_hold_t register_hold;       /**< Why an UNREGISTERED child waits. */
+    uint32_t register_delay_s;                             /**< Current backoff delay; 0 = no failure yet. */
+    osal_tick_type_t register_failed_ticks;                /**< Tick count of the last failed attempt. */
+    esp_rmaker_bridge_child_state_t state;                 /**< Local state. RAM-only. */
+    bool node_config_wanted;                               /**< report_node_config_for_child came before registration. */
     bool devices_committed;                                /**< Set by commit_devices; gates outbound cloud-info bundle. RAM-only. */
     bool group_setup_done;                                 /**< Session-fresh bit: full state report scheduled at least once on this child this boot. RAM-only; default false. */
     uint16_t cloud_info_missing;                           /**< RMAKER_CLOUD_EVENT_FLAG_POS_* bits of the last cloud-info bundle with no usable reply. RAM-only. */
@@ -167,15 +181,15 @@ typedef esp_rmaker_error_t (*bridge_internal_child_visitor_t)(
     esp_rmaker_bridge_child_handle_t child, void *priv);
 
 /**
- * @brief Iterate every READY child. Visitor return values are ignored
- *        (iteration always completes).
+ * @brief Iterate every REGISTERED child that does not wait for its remove.
+ * @note Visitor return values are ignored (iteration always completes).
  */
-void bridge_internal_for_each_ready_child(
+void bridge_internal_for_each_registered_child(
     bridge_internal_child_visitor_t visitor, void *priv);
 
 /**
- * @brief Look up a READY child by its cloud-assigned thing name.
- * @return Handle on hit, NULL if not found or not ready.
+ * @brief Look up a REGISTERED child by its thing name.
+ * @return Handle on hit, NULL if not found or not registered.
  */
 esp_rmaker_bridge_child_handle_t bridge_internal_find_by_thing_name(
     const char *thing_name);
@@ -193,14 +207,12 @@ esp_rmaker_bridge_child_handle_t bridge_internal_find_by_local_id(
 bool bridge_internal_remove_pending_by_local_id(const char *bridge_local_id);
 
 /**
- * @brief Look up a child by its derived NVS key (14-char hex of
- *        ``SHA-256(bridge_local_id)[0:7]``; see
- *        ::bridge_internal_child_nvs_key). Any state.
+ * @brief Look up a child by its identity hash (see ::bridge_internal_child_identity_hash). Any state.
  *
- * @return Handle on hit, NULL if absent or ``nvs_key`` NULL/empty.
+ * @return Handle on hit, NULL if absent or ``identity_hash`` NULL/empty.
  */
-esp_rmaker_bridge_child_handle_t bridge_internal_find_by_nvs_key(
-    const char *nvs_key);
+esp_rmaker_bridge_child_handle_t bridge_internal_find_by_identity_hash(
+    const char *identity_hash);
 
 /**
  * @brief Get the slot-embedded node for the given child handle.
@@ -221,9 +233,37 @@ esp_rmaker_bridge_child_handle_t bridge_internal_child_from_node(
     const esp_rmaker_node_t *node);
 
 /**
- * @brief Iterate every READY child's node.
+ * @brief Iterate the node of every REGISTERED child that does not wait for its remove.
  */
-void bridge_internal_for_each_ready_node(esp_rmaker_node_visitor_t visitor, void *priv);
+void bridge_internal_for_each_registered_node(esp_rmaker_node_visitor_t visitor, void *priv);
+
+/**
+ * @brief Iterate the node of every child that exists locally, in all cloud states.
+ */
+void bridge_internal_for_each_local_node(esp_rmaker_node_visitor_t visitor, void *priv);
+
+/**
+ * @brief True if @p ctx is the topic ctx of a REGISTERED child that does not wait for its remove.
+ * @note Takes no lock, so callers can hold the bridge lock.
+ */
+bool bridge_internal_ctx_registered(const esp_rmaker_topic_ctx_t *ctx);
+
+/**
+ * @brief True if the registration of @p child stopped after an error; only a new create sends it again.
+ */
+bool bridge_internal_child_register_stopped(esp_rmaker_bridge_child_handle_t child);
+
+/**
+ * @brief If the cloud did not register @p child, record a node config request for the registration.
+ * @return true if the request waits for the registration; false if the caller publishes now.
+ */
+bool bridge_internal_child_defer_node_config(esp_rmaker_bridge_child_handle_t child);
+
+/**
+ * @brief Tell the bridge about a self getGroupInfo reply on the current connection.
+ * @note A non-empty primary group lets the SDK send addChild.
+ */
+void bridge_internal_self_group_updated(bool has_primary);
 
 /**
  * @brief Recover a child handle from its topic ctx (NULL for self).
@@ -282,35 +322,39 @@ esp_rmaker_error_t bridge_internal_child_set_group_info_str(
     esp_rmaker_bridge_child_handle_t child, const char *new_str);
 
 /**
- * @brief Get the child's NVS key.
+ * @brief Get the child's identity hash: the thing name suffix and the NVS key of the child.
  *
- * Derived once at slot allocation from ``SHA-256(bridge_local_id)`` -
- * first 7 bytes hex-encoded, 14 ASCII chars + NUL. Always within the
- * NVS key length cap (::RMAKER_NVS_KEY_LEN_MAX = 15) and stable across
- * reboots for the same ``bridge_local_id``.
- *
- * @return Pointer to the NUL-terminated key, or NULL if ``child`` is NULL.
+ * @return Pointer to the NUL-terminated hash, or NULL if ``child`` is NULL.
  */
-const char *bridge_internal_child_nvs_key(
+const char *bridge_internal_child_identity_hash(
     esp_rmaker_bridge_child_handle_t child);
 
 /**
- * @brief Compute the NVS key for a given ``bridge_local_id`` without a
- *        child handle. Exposed for unit-test fabrication of stack
- *        handles. Output buffer must be at least
- *        ``RMAKER_NVS_KEY_LEN_MAX + 1`` bytes.
+ * @brief Compute the identity hash of a ``bridge_local_id``: the first 7 bytes of its SHA-256, as lowercase hex.
+ * @note @p out_size must be at least ::RMAKER_BRIDGE_IDENTITY_HASH_BUF_SIZE.
  *
  * @return ESP_RMAKER_OK on success, ESP_RMAKER_INVALID_ARG otherwise.
  */
-esp_rmaker_error_t bridge_internal_compute_nvs_key(
+esp_rmaker_error_t bridge_internal_compute_identity_hash(
     const char *bridge_local_id, char *out, size_t out_size);
+
+/**
+ * @brief Compute the NVS key of a persisted child param in ::RMAKER_NVS_BRIDGE_PARAMS_NAMESPACE.
+ *
+ * SHA-256 of the three NUL-terminated ids in sequence, first 7 bytes hex-encoded.
+ * Output buffer must be at least ``RMAKER_NVS_KEY_LEN_MAX + 1`` bytes.
+ *
+ * @return ESP_RMAKER_OK on success, otherwise error code.
+ */
+esp_rmaker_error_t bridge_internal_compute_param_nvs_key(
+    const char *bridge_local_id, const char *device_id, const char *param_id, char *out, size_t out_size);
 
 /**
  * @brief Acquire / release the bridge module's child-pool mutex.
  *
  * Exposed for data-model-specific bridge integrations that touch
  * bridge-owned state outside ``bridge.c``. All bridge slot fields
- * (``state``, ``thing_name``, etc.) and per-DM bridge-binding tables
+ * (``cloud_state``, ``thing_name``, etc.) and per-DM bridge-binding tables
  * are guarded by this mutex.
  */
 void bridge_internal_lock(void);
@@ -422,8 +466,8 @@ void bridge_internal_dispatch_child_event(
 
 /* Test-only helpers ********************************************************
  *
- * Seed a child slot directly without the cloud round-trip the public API
- * (::esp_rmaker_bridge_add_child) performs. Intended for unit tests that
+ * Seed a REGISTERED child slot directly, without the cloud round-trip of
+ * ::esp_rmaker_bridge_child_create. Intended for unit tests that
  * exercise the accessor surface (ctx <-> child, version_progress, NVS) on
  * a real slot without requiring a live MQTT broker.
  *
@@ -435,15 +479,14 @@ void bridge_internal_dispatch_child_event(
 /**
  * @brief Seed a child slot for testing. Initialises bridge subsystem
  *        if necessary, allocates a slot, and promotes it directly to
- *        READY (skipping the bridgeAck wait).
+ *        REGISTERED (skipping the bridgeAck wait).
  *
- * @param[in] child_suffix    Caller-supplied suffix (validated).
  * @param[in] bridge_local_id Caller-supplied protocol id.
  * @param[in] thing_name      Synthetic thing name (e.g. ``"test--A"``).
  * @return Stable child handle, or NULL on alloc / validation failure.
  */
 esp_rmaker_bridge_child_handle_t bridge_internal_test_seed_child(
-    const char *child_suffix, const char *bridge_local_id, const char *thing_name);
+    const char *bridge_local_id, const char *thing_name);
 
 /**
  * @brief Test-only: free the child pool after ::bridge_internal_deinit.
@@ -457,22 +500,28 @@ esp_rmaker_error_t bridge_internal_test_free_pool(void);
 esp_rmaker_error_t bridge_internal_test_run_cloud_info_retry(void);
 
 /**
- * @brief Run the queued remove of a PENDING_REMOVE child, as the work queue does.
+ * @brief Run the queued remove of a child that waits for its remove, as the work queue does.
  */
 void bridge_internal_test_run_remove_child(const char *bridge_local_id);
 
-/* Pure helpers (exposed for unit testing) ***********************************/
+/**
+ * @brief Run the registration job once, as the work queue does.
+ */
+void bridge_internal_test_run_register(void);
 
 /**
- * @brief Validate a child suffix per spec section 4.2.4: ``[A-Za-z0-9_]{1,32}``.
- *
- * @return ``true`` iff the suffix is non-NULL, non-empty, no more than 32
- *         characters long, and contains only ASCII alphanumerics or
- *         underscore. Single hyphens are deliberately rejected - they
- *         would create ambiguity around the bridge name's ``--``
- *         separator.
+ * @brief Make the backoff delay of every UNREGISTERED child end now.
  */
-bool bridge_internal_valid_suffix(const char *s);
+void bridge_internal_test_end_register_backoff(void);
+
+/**
+ * @brief Expire every pending bridge request older than the ack timeout at @p now_ticks.
+ *
+ * @note An expired add posts ``ADD_FAILED`` with error "timeout". Exposed for unit tests.
+ */
+void bridge_to_cloud_expire_pending(osal_tick_type_t now_ticks);
+
+/* Pure helpers (exposed for unit testing) ***********************************/
 
 /**
  * @brief Extract the ``<child>`` segment from a Rule-A-rewritten

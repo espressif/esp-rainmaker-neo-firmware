@@ -72,8 +72,14 @@ if (CONFIG_ESP_RMAKER_NEO_CONTROLLER)
 endif ()
 
 if (CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE)
-    list(APPEND TEST_ESP_RMAKER_NEO_SRCS "tests_src/test_bridge.c" "tests_src/test_bridge_child_nvs.c"
-         "tests_src/test_bridge_accessors.c" "tests_src/test_node_config_pending.c"
+    list(
+        APPEND
+        TEST_ESP_RMAKER_NEO_SRCS
+        "tests_src/test_bridge.c"
+        "tests_src/test_bridge_child_nvs.c"
+        "tests_src/test_bridge_accessors.c"
+        "tests_src/test_bridge_param_persist.c"
+        "tests_src/test_node_config_pending.c"
     )
 endif ()
 

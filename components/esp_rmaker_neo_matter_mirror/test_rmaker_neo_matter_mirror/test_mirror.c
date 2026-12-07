@@ -1334,7 +1334,7 @@ void test_mirror_public_child_node(void)
     osal_event_loop_create_default();
     bridge_internal_deinit();
     esp_rmaker_node_t *node = __start_on_node();
-    esp_rmaker_bridge_child_handle_t child = bridge_internal_test_seed_child("a", "lid-a", "parent--a");
+    esp_rmaker_bridge_child_handle_t child = bridge_internal_test_seed_child("lid-a", "parent--a");
     esp_rmaker_node_t *child_node = child ? bridge_internal_child_node(child) : NULL;
     esp_rmaker_device_t *own = __make_cct_light_id("Child", NULL, NULL, NULL);
     esp_rmaker_device_t *bridged = __make_cct_light_id("Child", NULL, NULL, NULL);
@@ -1387,7 +1387,7 @@ void test_mirror_bridge_topology(void)
     esp_rmaker_node_t *node = __start_on_node_with(true);
     const uint16_t aggregator = rm_mirror_bridge_aggregator();
     const uint32_t aggregator_type = aggregator ? fake_port_state.endpoints[aggregator - 1].device_type_id : 0;
-    esp_rmaker_bridge_child_handle_t child = bridge_internal_test_seed_child("a", "lid-a", "parent--a");
+    esp_rmaker_bridge_child_handle_t child = bridge_internal_test_seed_child("lid-a", "parent--a");
     esp_rmaker_node_t *child_node = child ? bridge_internal_child_node(child) : NULL;
     esp_rmaker_device_t *own = __make_cct_light_id("Own", NULL, NULL, NULL);
     esp_rmaker_device_t *bridged = __make_cct_light_id("Child", NULL, NULL, NULL);
@@ -1440,7 +1440,7 @@ void test_mirror_bridge_reachable(void)
     osal_event_loop_create_default();
     bridge_internal_deinit();
     esp_rmaker_node_t *node = __start_on_node_with(true);
-    esp_rmaker_bridge_child_handle_t child = bridge_internal_test_seed_child("a", "lid-a", "parent--a");
+    esp_rmaker_bridge_child_handle_t child = bridge_internal_test_seed_child("lid-a", "parent--a");
     esp_rmaker_node_t *child_node = child ? bridge_internal_child_node(child) : NULL;
     esp_rmaker_device_t *bridged = __make_cct_light_id("Child", NULL, NULL, NULL);
     uint16_t ep = 0, again_ep = 0;
@@ -1492,7 +1492,7 @@ void test_mirror_bridge_off(void)
     bridge_internal_deinit();
     esp_rmaker_node_t *node = __start_on_node();
     const uint16_t aggregator = rm_mirror_bridge_aggregator();
-    esp_rmaker_bridge_child_handle_t child = bridge_internal_test_seed_child("a", "lid-a", "parent--a");
+    esp_rmaker_bridge_child_handle_t child = bridge_internal_test_seed_child("lid-a", "parent--a");
     esp_rmaker_node_t *child_node = child ? bridge_internal_child_node(child) : NULL;
     esp_rmaker_device_t *bridged = __make_cct_light_id("Child", NULL, NULL, NULL);
     uint16_t ep = 0, parent = 0;

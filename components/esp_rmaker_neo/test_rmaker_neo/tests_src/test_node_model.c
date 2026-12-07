@@ -347,6 +347,11 @@ void test_node_model_persistent_params(void)
             goto node_model_persistent_params_end;
         }
     }
+    err = esp_rmaker_node_add_device(node, device);
+    if (err != ESP_RMAKER_OK) {
+        snprintf(err_msg, sizeof(err_msg), "Failed to add device to node after creation: %d", err);
+        goto node_model_persistent_params_end;
+    }
 
     /* Check stored values */
     esp_rmaker_param_val_t stored_vals[4];
@@ -438,6 +443,11 @@ void test_node_model_persistent_params(void)
 
     /* Re-create the device */
     esp_rmaker_device_t *old_device = device;
+    err = esp_rmaker_node_remove_device(node, old_device);
+    if (err != ESP_RMAKER_OK) {
+        snprintf(err_msg, sizeof(err_msg), "Failed to remove old device from node: %d", err);
+        goto node_model_persistent_params_end;
+    }
     device = esp_rmaker_device_create(test_device_id, "test_type", NULL);
     if (device == NULL) {
         snprintf(err_msg, sizeof(err_msg), "Failed to recreate device");
@@ -451,6 +461,11 @@ void test_node_model_persistent_params(void)
             snprintf(err_msg, sizeof(err_msg), "%d: Failed to add parameter to device after re-creation: %d", i, err);
             goto node_model_persistent_params_end;
         }
+    }
+    err = esp_rmaker_node_add_device(node, device);
+    if (err != ESP_RMAKER_OK) {
+        snprintf(err_msg, sizeof(err_msg), "Failed to add device to node after re-creation: %d", err);
+        goto node_model_persistent_params_end;
     }
 
     /* Check stored values - expect old values */
@@ -510,6 +525,11 @@ void test_node_model_persistent_params(void)
     err = esp_rmaker_device_clear_stored_values(device);
     if (err != ESP_RMAKER_OK) {
         snprintf(err_msg, sizeof(err_msg), "Failed to clear stored values for device: %d", err);
+        goto node_model_persistent_params_end;
+    }
+    err = esp_rmaker_node_remove_device(node, device);
+    if (err != ESP_RMAKER_OK) {
+        snprintf(err_msg, sizeof(err_msg), "Failed to remove device from node: %d", err);
         goto node_model_persistent_params_end;
     }
     err = esp_rmaker_device_delete(device);

@@ -460,6 +460,7 @@ esp_rmaker_error_t esp_rmaker_node_add_device(const esp_rmaker_node_t *node, con
     }
     _new_device->parent = node;
     esp_rmaker_node_unlock(node);
+    esp_rmaker_device_load_stored_values(_new_device);
     return ESP_RMAKER_OK;
 }
 

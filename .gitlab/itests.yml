@@ -22,9 +22,8 @@ variables:
     # Marker expression passed to pytest -m. Overridden per job.
     PYTEST_MARKER_EXPR: ""
     # Space-separated test files (relative to test/) skipped in every job. Each becomes a
-    # pytest --ignore. Bridge support is an opt-in enterprise backend package, so the bridge
-    # suite cannot run against a stock backend deployment.
-    PYTEST_EXCLUDED_TEST_FILES: "test_bridge.py"
+    # pytest --ignore.
+    PYTEST_EXCLUDED_TEST_FILES: ""
     # Kept between runs by `cache:` below; the backend's pins live in its own repo.
     PIP_CACHE_DIR: "${CI_PROJECT_DIR}/.cache/pip"
     # One venv for the kconfig/component-manager tools of every in-test firmware build.

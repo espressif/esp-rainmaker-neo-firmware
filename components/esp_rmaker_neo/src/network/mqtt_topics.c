@@ -16,6 +16,10 @@
 #include "constants/identity.h"
 #include "sdkconfig.h"
 
+#ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
+#include "bridge/bridge_internal.h"
+#endif
+
 #include <string.h>
 
 #define ESP_RMAKER_NEO_MQTT_USE_BASIC_INGEST_TOPICS CONFIG_ESP_RMAKER_NEO_MQTT_USE_BASIC_INGEST_TOPICS
@@ -70,7 +74,11 @@ static uint32_t s_self_group_confirmed_gen = 0;
 bool esp_rmaker_topic_ctx_group_usable(const esp_rmaker_topic_ctx_t *ctx)
 {
     if (ctx && ctx != &esp_rmaker_topic_ctx_self) {
+#ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
+        return bridge_internal_ctx_registered(ctx);
+#else
         return true;
+#endif
     }
     return __atomic_load_n(&s_self_group_confirmed_gen, __ATOMIC_ACQUIRE) == esp_rmaker_core_connection_gen();
 }

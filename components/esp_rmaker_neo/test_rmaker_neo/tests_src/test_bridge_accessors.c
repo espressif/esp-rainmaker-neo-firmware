@@ -63,7 +63,7 @@ void test_bridge_accessors_local_id(void)
     __setup();
     TEST_ASSERT_NULL(bridge_internal_child_local_id(NULL));
 
-    esp_rmaker_bridge_child_handle_t c = bridge_internal_test_seed_child("A", "lid_a", "test--A");
+    esp_rmaker_bridge_child_handle_t c = bridge_internal_test_seed_child("lid_a", "test--A");
     TEST_ASSERT_NOT_NULL(c);
     const char *lid = bridge_internal_child_local_id(c);
     TEST_ASSERT_NOT_NULL(lid);
@@ -79,7 +79,7 @@ void test_bridge_accessors_topic_ctx(void)
     __setup();
     TEST_ASSERT_NULL(esp_rmaker_node_topic_ctx(bridge_internal_child_node(NULL)));
 
-    esp_rmaker_bridge_child_handle_t c = bridge_internal_test_seed_child("A", "lid_a", "test--A");
+    esp_rmaker_bridge_child_handle_t c = bridge_internal_test_seed_child("lid_a", "test--A");
     TEST_ASSERT_NOT_NULL(c);
 
     const esp_rmaker_topic_ctx_t *ctx = esp_rmaker_node_topic_ctx(bridge_internal_child_node(c));
@@ -108,7 +108,7 @@ void test_bridge_accessors_get_node_id_for_node(void)
     __setup();
     TEST_ASSERT_NULL(esp_rmaker_get_node_id_for_node(NULL));
 
-    esp_rmaker_bridge_child_handle_t c = bridge_internal_test_seed_child("A", "lid_a", "test--A");
+    esp_rmaker_bridge_child_handle_t c = bridge_internal_test_seed_child("lid_a", "test--A");
     TEST_ASSERT_NOT_NULL(c);
     esp_rmaker_node_t *child_node = bridge_internal_child_node(c);
     char *child_id = esp_rmaker_get_node_id_for_node(child_node);
@@ -162,8 +162,8 @@ void test_bridge_accessors_child_from_ctx_roundtrip(void)
     TEST_ASSERT_NULL(bridge_internal_child_from_ctx(&stack_ctx));
 
     /* Seed two children; each ctx must round-trip to its own child. */
-    esp_rmaker_bridge_child_handle_t a = bridge_internal_test_seed_child("A", "lid_a", "test--A");
-    esp_rmaker_bridge_child_handle_t b = bridge_internal_test_seed_child("B", "lid_b", "test--B");
+    esp_rmaker_bridge_child_handle_t a = bridge_internal_test_seed_child("lid_a", "test--A");
+    esp_rmaker_bridge_child_handle_t b = bridge_internal_test_seed_child("lid_b", "test--B");
     TEST_ASSERT_NOT_NULL(a);
     TEST_ASSERT_NOT_NULL(b);
     TEST_ASSERT_NOT_EQUAL(a, b);
@@ -185,7 +185,7 @@ void test_bridge_accessors_child_from_ctx_roundtrip(void)
 void test_bridge_accessors_child_from_ctx_after_invalidate(void)
 {
     __setup();
-    esp_rmaker_bridge_child_handle_t c = bridge_internal_test_seed_child("A", "lid_a", "test--A");
+    esp_rmaker_bridge_child_handle_t c = bridge_internal_test_seed_child("lid_a", "test--A");
     TEST_ASSERT_NOT_NULL(c);
     const esp_rmaker_topic_ctx_t *ctx = esp_rmaker_node_topic_ctx(bridge_internal_child_node(c));
     TEST_ASSERT_NOT_NULL(ctx);
@@ -207,7 +207,7 @@ void test_bridge_accessors_version_progress(void)
     TEST_ASSERT_NULL(bridge_internal_child_version_progress(NULL, BRIDGE_VERSION_KIND_SCHED));
     TEST_ASSERT_NULL(bridge_internal_child_version_progress(NULL, BRIDGE_VERSION_KIND_TRIGGER));
 
-    esp_rmaker_bridge_child_handle_t c = bridge_internal_test_seed_child("A", "lid_a", "test--A");
+    esp_rmaker_bridge_child_handle_t c = bridge_internal_test_seed_child("lid_a", "test--A");
     TEST_ASSERT_NOT_NULL(c);
 
     esp_rmaker_bridge_version_progress_t *sched =
@@ -257,8 +257,8 @@ static bool __progress_is_clear(const esp_rmaker_bridge_version_progress_t *p)
 void test_bridge_accessors_reset_version_progress(void)
 {
     __setup();
-    esp_rmaker_bridge_child_handle_t a = bridge_internal_test_seed_child("A", "lid_a", "test--A");
-    esp_rmaker_bridge_child_handle_t b = bridge_internal_test_seed_child("B", "lid_b", "test--B");
+    esp_rmaker_bridge_child_handle_t a = bridge_internal_test_seed_child("lid_a", "test--A");
+    esp_rmaker_bridge_child_handle_t b = bridge_internal_test_seed_child("lid_b", "test--B");
     TEST_ASSERT_NOT_NULL(a);
     TEST_ASSERT_NOT_NULL(b);
     esp_rmaker_bridge_version_progress_t *a_sched = bridge_internal_child_version_progress(a, BRIDGE_VERSION_KIND_SCHED);
@@ -281,7 +281,7 @@ void test_bridge_accessors_reset_version_progress(void)
 void test_bridge_accessors_child_not_gated(void)
 {
     __setup();
-    esp_rmaker_bridge_child_handle_t c = bridge_internal_test_seed_child("A", "lid_a", "test--A");
+    esp_rmaker_bridge_child_handle_t c = bridge_internal_test_seed_child("lid_a", "test--A");
     TEST_ASSERT_NOT_NULL(c);
     const esp_rmaker_topic_ctx_t *ctx = esp_rmaker_node_topic_ctx(bridge_internal_child_node(c));
     bool child_before = esp_rmaker_topic_ctx_group_usable(ctx);
@@ -314,7 +314,7 @@ static osal_err_t __publish_count(osal_mqtt_event_loop_channel_t *channel, const
 void test_bridge_accessors_cloud_info_retry_until_replied(void)
 {
     __setup();
-    esp_rmaker_bridge_child_handle_t c = bridge_internal_test_seed_child("A", "lid_a", "test--A");
+    esp_rmaker_bridge_child_handle_t c = bridge_internal_test_seed_child("lid_a", "test--A");
     TEST_ASSERT_NOT_NULL(c);
     c->devices_committed = true;
     const esp_rmaker_topic_ctx_t *ctx = esp_rmaker_node_topic_ctx(bridge_internal_child_node(c));
@@ -380,40 +380,40 @@ static osal_err_t __publish_ok(osal_mqtt_event_loop_channel_t *channel, const ch
 void test_bridge_accessors_remove_child_on_work_queue(void)
 {
     __setup();
-    esp_rmaker_bridge_child_handle_t a = bridge_internal_test_seed_child("A", "lid_a", "test--A");
-    esp_rmaker_bridge_child_handle_t b = bridge_internal_test_seed_child("B", "lid_b", "test--B");
+    esp_rmaker_bridge_child_handle_t a = bridge_internal_test_seed_child("lid_a", "test--A");
+    esp_rmaker_bridge_child_handle_t b = bridge_internal_test_seed_child("lid_b", "test--B");
     TEST_ASSERT_NOT_NULL(a);
     TEST_ASSERT_NOT_NULL(b);
     osal_mqtt_impl_t saved_impl = esp_rmaker_mqtt_impl;
     esp_rmaker_runtime_gate_set_active(true);
 
     /* A failed publish keeps the child, so that the app can remove it again */
-    a->state = RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE;
+    a->state = ESP_RMAKER_BRIDGE_CHILD_STATE_REMOVING;
     esp_rmaker_mqtt_impl.publish = __publish_count;
     bridge_internal_test_run_remove_child("lid_a");
     bool kept_on_failure = bridge_internal_find_by_local_id("lid_a") == a;
-    esp_rmaker_bridge_child_state_t state_after_failure = a->state;
+    bool pending_after_failure = a->state == ESP_RMAKER_BRIDGE_CHILD_STATE_REMOVING;
 
     /* A sent remove frees the slot */
-    a->state = RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE;
+    a->state = ESP_RMAKER_BRIDGE_CHILD_STATE_REMOVING;
     esp_rmaker_mqtt_impl.publish = __publish_ok;
     bridge_internal_test_run_remove_child("lid_a");
     bool freed = bridge_internal_find_by_local_id("lid_a") == NULL;
 
-    /* A task for a child that is not PENDING_REMOVE does nothing */
+    /* A task for a child that does not wait for its remove does nothing */
     bridge_internal_test_run_remove_child("lid_b");
     bool other_kept = bridge_internal_find_by_local_id("lid_b") == b;
-    esp_rmaker_bridge_child_state_t other_state = b->state;
+    esp_rmaker_bridge_child_cloud_state_t other_state = b->cloud_state;
 
     esp_rmaker_runtime_gate_set_active(false);
     esp_rmaker_mqtt_impl = saved_impl;
     __teardown();
 
     TEST_ASSERT_TRUE(kept_on_failure);
-    TEST_ASSERT_EQUAL(RMNG_BRIDGE_CHILD_STATE_READY, state_after_failure);
+    TEST_ASSERT_FALSE(pending_after_failure);
     TEST_ASSERT_TRUE(freed);
     TEST_ASSERT_TRUE(other_kept);
-    TEST_ASSERT_EQUAL(RMNG_BRIDGE_CHILD_STATE_READY, other_state);
+    TEST_ASSERT_EQUAL(ESP_RMAKER_BRIDGE_CHILD_REGISTERED, other_state);
 }
 
 /* find_by_thing_name / find_by_local_id round-trip *************************/
@@ -422,7 +422,7 @@ void test_bridge_accessors_find_by_thing_name_and_local_id(void)
 {
     __setup();
     esp_rmaker_bridge_child_handle_t seeded =
-        bridge_internal_test_seed_child("A", "lid_a", "test--A");
+        bridge_internal_test_seed_child("lid_a", "test--A");
     TEST_ASSERT_NOT_NULL(seeded);
 
     /* Positive lookups round-trip to the same handle. */
@@ -450,45 +450,36 @@ void test_bridge_accessors_slot_pool_exhaustion(void)
     __setup();
 
     /* Fill the pool. Use a different local_id per slot. */
-    char suffix[8];
     char lid[16];
     char tn[24];
     size_t seeded_count = 0;
     for (size_t i = 0; i < (size_t)CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN; i++) {
-        snprintf(suffix, sizeof(suffix), "S%zu", i);
         snprintf(lid, sizeof(lid), "lid_%zu", i);
         snprintf(tn, sizeof(tn), "test--%zu", i);
-        if (bridge_internal_test_seed_child(suffix, lid, tn)) {
+        if (bridge_internal_test_seed_child(lid, tn)) {
             seeded_count++;
         }
     }
     TEST_ASSERT_EQUAL_size_t((size_t)CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN, seeded_count);
 
     /* One-past-the-end fails (pool exhausted). */
-    TEST_ASSERT_NULL(bridge_internal_test_seed_child("X", "lid_overflow", "test--X"));
+    TEST_ASSERT_NULL(bridge_internal_test_seed_child("lid_overflow", "test--X"));
 
     /* Duplicate local_id rejected even with room. */
     bridge_internal_deinit();
-    TEST_ASSERT_NOT_NULL(bridge_internal_test_seed_child("A", "shared", "test--A"));
-    TEST_ASSERT_NULL(bridge_internal_test_seed_child("B", "shared", "test--B"));
+    TEST_ASSERT_NOT_NULL(bridge_internal_test_seed_child("shared", "test--A"));
+    TEST_ASSERT_NULL(bridge_internal_test_seed_child("shared", "test--B"));
 
     __teardown();
 }
 
-/* Seed-child validates suffix + non-NULL args *******************************/
+/* Seed-child validates non-NULL args ****************************************/
 
 void test_bridge_accessors_seed_child_arg_validation(void)
 {
     __setup();
-    /* NULL args. */
-    TEST_ASSERT_NULL(bridge_internal_test_seed_child(NULL, "lid", "tn"));
-    TEST_ASSERT_NULL(bridge_internal_test_seed_child("A", NULL, "tn"));
-    TEST_ASSERT_NULL(bridge_internal_test_seed_child("A", "lid", NULL));
-
-    /* Suffix rejected by validator. */
-    TEST_ASSERT_NULL(bridge_internal_test_seed_child("has-hyphen", "lid", "tn"));
-    TEST_ASSERT_NULL(bridge_internal_test_seed_child("", "lid", "tn"));
-
+    TEST_ASSERT_NULL(bridge_internal_test_seed_child(NULL, "tn"));
+    TEST_ASSERT_NULL(bridge_internal_test_seed_child("lid", NULL));
     __teardown();
 }
 
@@ -514,11 +505,11 @@ void test_bridge_accessors_before_init(void)
     TEST_ASSERT_EQUAL(ESP_RMAKER_OK, bridge_internal_test_free_pool());
     TEST_ASSERT_NULL(bridge_internal_find_by_thing_name("tn"));
     TEST_ASSERT_NULL(bridge_internal_find_by_local_id("lid"));
-    TEST_ASSERT_NULL(bridge_internal_find_by_nvs_key("0123456789abcd"));
+    TEST_ASSERT_NULL(bridge_internal_find_by_identity_hash("0123456789abcd"));
 
     int visits = 0;
-    bridge_internal_for_each_ready_child(__count_child, &visits);
-    bridge_internal_for_each_ready_node(__count_node, &visits);
+    bridge_internal_for_each_registered_child(__count_child, &visits);
+    bridge_internal_for_each_registered_node(__count_node, &visits);
     TEST_ASSERT_EQUAL(0, visits);
 
     __teardown();
@@ -610,31 +601,6 @@ void test_bridge_parse_child_and_shadow_from_params_topic_edge_cases(void)
                       child, 0, shadow, sizeof(shadow)));
     TEST_ASSERT_EQUAL(-1, bridge_internal_parse_child_and_shadow_from_params_topic(t6, strlen(t6),
                       child, sizeof(child), shadow, 0));
-}
-
-/* Suffix validator: extended *********************************************/
-
-void test_bridge_suffix_validator_extended(void)
-{
-    /* Every disallowed punctuation char rejected. */
-    const char *bad[] = {
-        "a.b", "a-b", "a+b", "a/b", "a\\b", "a:b", "a;b", "a,b",
-        "a@b", "a#b", "a$b", "a%b", "a^b", "a&b", "a*b", "a(b",
-        "a)b", "a=b", "a[b", "a]b", "a{b", "a}b", "a|b", "a\"b",
-        "a'b", "a`b", "a~b", "a!b", "a?b", "a<b", "a>b", "a b",
-    };
-    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
-        TEST_ASSERT_FALSE_MESSAGE(bridge_internal_valid_suffix(bad[i]), bad[i]);
-    }
-
-    /* Only digits / only underscore accepted. */
-    TEST_ASSERT_TRUE(bridge_internal_valid_suffix("0000"));
-    TEST_ASSERT_TRUE(bridge_internal_valid_suffix("____"));
-    TEST_ASSERT_TRUE(bridge_internal_valid_suffix("_"));
-
-    /* Boundary lengths. */
-    TEST_ASSERT_TRUE(bridge_internal_valid_suffix("01234567890123456789012345678901")); /* 32 */
-    TEST_ASSERT_FALSE(bridge_internal_valid_suffix("012345678901234567890123456789012")); /* 33 */
 }
 
 #endif /* CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE */

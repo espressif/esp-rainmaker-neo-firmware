@@ -187,6 +187,7 @@ esp_rmaker_device_t *esp_rmaker_node_get_device_by_id(const esp_rmaker_node_t *n
 
 /**
  * @brief Add a device to a node
+ * @note Loads the stored values of the persistent params of @p device, and calls its bulk write callback with each one.
  *
  * @param[in] node Node handle.
  * @param[in] device Device handle.
@@ -284,6 +285,7 @@ esp_rmaker_error_t esp_rmaker_device_clear_stored_values(const esp_rmaker_device
 
 /**
  * @brief Add a parameter to a device/service
+ * @note A persistent param gets its stored value only when the device is on a node; until then it holds the default.
  *
  * @param[in] device Device handle.
  * @param[in] param Parameter handle.
