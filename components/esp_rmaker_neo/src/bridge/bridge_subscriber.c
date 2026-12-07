@@ -33,9 +33,15 @@
 #include "network/cloud/manager_internal.h"
 #include "esp_rmaker_mqtt_channels.h"
 
+#include "core_internal.h"
+#include "esp_rmaker_runtime_gate.h"
+#include "esp_rmaker_work_queue.h"
+
 #include "osal_log.h"
+#include "osal_mem_alloc.h"
 
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const char *TAG = "rmng_br_sub";
@@ -123,31 +129,62 @@ int bridge_internal_parse_child_and_shadow_from_params_topic(const char *topic, 
 
 /* MQTT subscribe callbacks **************************************************/
 
-static void __cb_from_cloud(const char *topic, size_t topic_len, void *payload, size_t payload_len, void *priv_data)
-{
-    char child_thing_name[RMAKER_THING_NAME_BUFFER_SIZE];
-    if (bridge_internal_parse_child_from_from_cloud_topic(topic, topic_len, child_thing_name, sizeof(child_thing_name)) < 0) {
-        OSAL_LOGW(TAG, "from_cloud: failed to parse child thing name from %.*s", (int)topic_len, topic);
-        return;
-    }
+typedef struct {
+    esp_rmaker_network_payload_t *p_payload;
+    uint32_t conn_gen; /**< Connection generation at receive time */
+    char thing_name[RMAKER_THING_NAME_BUFFER_SIZE];
+} __from_cloud_task_arg_t;
 
-    esp_rmaker_bridge_child_handle_t child = bridge_internal_find_by_thing_name(child_thing_name);
+/* Finds the child again on the work queue, so a slot reused since receive gets nothing */
+static void __from_cloud_task(void *arg_in)
+{
+    __from_cloud_task_arg_t *arg = (__from_cloud_task_arg_t *)arg_in;
+    esp_rmaker_bridge_child_handle_t child = esp_rmaker_should_do_work() ?
+            bridge_internal_find_by_thing_name(arg->thing_name) : NULL;
+    const esp_rmaker_topic_ctx_t *child_ctx = child ? esp_rmaker_node_topic_ctx(bridge_internal_child_node(child)) : NULL;
     if (!child) {
         /* Cloud may keep delivering inflight messages for a child the
          * firmware just tore down (post-remove). Expected, harmless. */
-        OSAL_LOGD(TAG, "from_cloud: no READY child for %s (post-remove or unknown)", child_thing_name);
-        return;
+        OSAL_LOGD(TAG, "from_cloud: no READY child for %s (post-remove or unknown)", arg->thing_name);
+    } else if (!esp_rmaker_topic_ctx_is_valid(child_ctx)) {
+        OSAL_LOGW(TAG, "from_cloud: child ctx invalid for %s", arg->thing_name);
+    } else {
+        /* Per-event handlers branch on ctx for per-child persistence + follow-up publishes */
+        cloud_manager_internal_dispatch_payload(child_ctx, arg->conn_gen,
+                                                (const char *)arg->p_payload->payload, arg->p_payload->payload_len);
     }
+    esp_rmaker_network_free_payload(arg->p_payload);
+    free(arg);
+}
 
-    /* Route the payload through the shared cloud-manager dispatch helper
-     * with the child's topic ctx; per-event handlers branch on ctx for
-     * per-child persistence + follow-up publishes. */
-    const esp_rmaker_topic_ctx_t *child_ctx = esp_rmaker_node_topic_ctx(bridge_internal_child_node(child));
-    if (!esp_rmaker_topic_ctx_is_valid(child_ctx)) {
-        OSAL_LOGW(TAG, "from_cloud: child ctx invalid for %s", child_thing_name);
+static void __cb_from_cloud(const char *topic, size_t topic_len, void *payload, size_t payload_len, void *priv_data)
+{
+    if (!esp_rmaker_should_do_work()) {
         return;
     }
-    cloud_manager_internal_dispatch_payload(child_ctx, (const char *)payload, payload_len);
+    __from_cloud_task_arg_t *arg = OSAL_CALLOC_EXTRAM(1, sizeof(*arg));
+    if (!arg) {
+        OSAL_LOGE(TAG, "from_cloud: failed to allocate task arg");
+        return;
+    }
+    if (bridge_internal_parse_child_from_from_cloud_topic(topic, topic_len, arg->thing_name, sizeof(arg->thing_name)) < 0) {
+        OSAL_LOGW(TAG, "from_cloud: failed to parse child thing name from %.*s", (int)topic_len, topic);
+        free(arg);
+        return;
+    }
+    arg->conn_gen = esp_rmaker_core_connection_gen();
+    arg->p_payload = esp_rmaker_network_make_payload(payload, payload_len);
+    if (!arg->p_payload) {
+        OSAL_LOGE(TAG, "from_cloud: failed to copy payload for %s", arg->thing_name);
+        free(arg);
+        return;
+    }
+    /* Child replies run on the work queue, like self, so they do not race slot changes there */
+    if (esp_rmaker_work_queue_add_task(__from_cloud_task, arg) != ESP_RMAKER_OK) {
+        OSAL_LOGE(TAG, "from_cloud: failed to queue payload for %s", arg->thing_name);
+        esp_rmaker_network_free_payload(arg->p_payload);
+        free(arg);
+    }
 }
 
 static void __cb_params(const char *topic, size_t topic_len, void *payload, size_t payload_len, void *priv_data)

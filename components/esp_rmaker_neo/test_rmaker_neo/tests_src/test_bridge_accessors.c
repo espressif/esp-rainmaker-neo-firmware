@@ -27,6 +27,12 @@
 #include "esp_rmaker_data_model.h"
 #include "bridge/bridge_internal.h"
 #include "network/mqtt_topics.h"
+#include "network/cloud/events.h"
+#include "network/cloud/manager_internal.h"
+#include "network/common.h"
+#include "esp_rmaker_runtime_gate.h"
+#include "core_internal.h"
+#include "node_internal.h"
 
 #include "osal_event_loop.h"
 
@@ -234,6 +240,180 @@ void test_bridge_accessors_version_progress(void)
     TEST_ASSERT_EQUAL_INT(-1, trig->pending_version);
 
     __teardown();
+}
+
+static void __dirty_progress(esp_rmaker_bridge_version_progress_t *p, int pending_version)
+{
+    p->is_new_version = true;
+    p->is_new_details = true;
+    p->pending_version = pending_version;
+}
+
+static bool __progress_is_clear(const esp_rmaker_bridge_version_progress_t *p)
+{
+    return !p->is_new_version && !p->is_new_details && p->pending_version == -1;
+}
+
+void test_bridge_accessors_reset_version_progress(void)
+{
+    __setup();
+    esp_rmaker_bridge_child_handle_t a = bridge_internal_test_seed_child("A", "lid_a", "test--A");
+    esp_rmaker_bridge_child_handle_t b = bridge_internal_test_seed_child("B", "lid_b", "test--B");
+    TEST_ASSERT_NOT_NULL(a);
+    TEST_ASSERT_NOT_NULL(b);
+    esp_rmaker_bridge_version_progress_t *a_sched = bridge_internal_child_version_progress(a, BRIDGE_VERSION_KIND_SCHED);
+    esp_rmaker_bridge_version_progress_t *a_trig = bridge_internal_child_version_progress(a, BRIDGE_VERSION_KIND_TRIGGER);
+    esp_rmaker_bridge_version_progress_t *b_sched = bridge_internal_child_version_progress(b, BRIDGE_VERSION_KIND_SCHED);
+    __dirty_progress(a_sched, 6);
+    __dirty_progress(a_trig, 7);
+    __dirty_progress(b_sched, 8);
+
+    esp_rmaker_cloud_events_reset_version_progress(esp_rmaker_node_topic_ctx(bridge_internal_child_node(a)));
+
+    TEST_ASSERT_TRUE(__progress_is_clear(a_sched));
+    TEST_ASSERT_TRUE(__progress_is_clear(a_trig));
+    TEST_ASSERT_TRUE(b_sched->is_new_details);
+    TEST_ASSERT_EQUAL_INT(8, b_sched->pending_version);
+
+    __teardown();
+}
+
+void test_bridge_accessors_child_not_gated(void)
+{
+    __setup();
+    esp_rmaker_bridge_child_handle_t c = bridge_internal_test_seed_child("A", "lid_a", "test--A");
+    TEST_ASSERT_NOT_NULL(c);
+    const esp_rmaker_topic_ctx_t *ctx = esp_rmaker_node_topic_ctx(bridge_internal_child_node(c));
+    bool child_before = esp_rmaker_topic_ctx_group_usable(ctx);
+
+    /* A disconnect closes only the self gate */
+    esp_rmaker_topic_ctx_self_group_confirmed(esp_rmaker_core_connection_gen());
+    bool self_before = esp_rmaker_topic_ctx_group_usable(&esp_rmaker_topic_ctx_self);
+    esp_rmaker_core_next_connection_gen();
+    bool child_after = esp_rmaker_topic_ctx_group_usable(ctx);
+    bool self_after = esp_rmaker_topic_ctx_group_usable(&esp_rmaker_topic_ctx_self);
+    esp_rmaker_topic_ctx_self_group_confirmed(0);
+    __teardown();
+
+    TEST_ASSERT_TRUE(child_before);
+    TEST_ASSERT_TRUE(self_before);
+    TEST_ASSERT_TRUE(child_after);
+    TEST_ASSERT_FALSE(self_after);
+}
+
+static int s_publish_count = 0;
+
+static osal_err_t __publish_count(osal_mqtt_event_loop_channel_t *channel, const char *topic, size_t topic_len,
+                                  void *data, size_t data_len, osal_mqtt_QoS_t qos, bool retain)
+{
+    (void)channel; (void)topic; (void)topic_len; (void)data; (void)data_len; (void)qos; (void)retain;
+    s_publish_count++;
+    return OSAL_ERR_MQTT_NOT_CONNECTED;
+}
+
+void test_bridge_accessors_cloud_info_retry_until_replied(void)
+{
+    __setup();
+    esp_rmaker_bridge_child_handle_t c = bridge_internal_test_seed_child("A", "lid_a", "test--A");
+    TEST_ASSERT_NOT_NULL(c);
+    c->devices_committed = true;
+    const esp_rmaker_topic_ctx_t *ctx = esp_rmaker_node_topic_ctx(bridge_internal_child_node(c));
+    const uint16_t bundle = (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getGroupInfo) |
+                            (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getSchedVer) |
+                            (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getTriggerVer);
+    static const char reply[] = "{\"event\":[\"getGroupInfo\"],\"getGroupInfo\":{\"pgrp\":\"\"}}";
+    osal_mqtt_impl_t saved_impl = esp_rmaker_mqtt_impl;
+    esp_rmaker_mqtt_impl.publish = __publish_count;
+    s_publish_count = 0;
+    esp_rmaker_runtime_gate_set_active(true);
+
+    /* No missing reply, so no send */
+    bridge_internal_test_run_cloud_info_retry();
+    int idle_sends = s_publish_count;
+
+    /* A missing reply sends the whole bundle again */
+    c->cloud_info_missing = 1 << RMAKER_CLOUD_EVENT_FLAG_POS_getGroupInfo;
+    bridge_internal_test_run_cloud_info_retry();
+    int resent_sends = s_publish_count;
+    uint16_t resent = bridge_internal_child_cloud_info_missing(c);
+
+    /* Only a reply on the current connection counts */
+    uint32_t gen = esp_rmaker_core_connection_gen();
+    esp_rmaker_core_next_connection_gen();
+    cloud_manager_internal_dispatch_payload(ctx, gen, reply, sizeof(reply) - 1);
+    uint16_t after_stale = bridge_internal_child_cloud_info_missing(c);
+    cloud_manager_internal_dispatch_payload(ctx, esp_rmaker_core_connection_gen(), reply, sizeof(reply) - 1);
+    uint16_t after_fresh = bridge_internal_child_cloud_info_missing(c);
+
+    /* Every reply arrived, so no send */
+    c->cloud_info_missing = 0;
+    int before_done = s_publish_count;
+    bridge_internal_test_run_cloud_info_retry();
+    int done_sends = s_publish_count - before_done;
+
+    /* An uncommitted child gets no send */
+    c->devices_committed = false;
+    c->cloud_info_missing = 1 << RMAKER_CLOUD_EVENT_FLAG_POS_getGroupInfo;
+    bridge_internal_test_run_cloud_info_retry();
+    uint16_t uncommitted = bridge_internal_child_cloud_info_missing(c);
+
+    esp_rmaker_runtime_gate_set_active(false);
+    esp_rmaker_mqtt_impl = saved_impl;
+    __teardown();
+
+    TEST_ASSERT_EQUAL_INT(0, idle_sends);
+    TEST_ASSERT_EQUAL_INT(1, resent_sends);
+    TEST_ASSERT_EQUAL_HEX16(bundle, resent);
+    TEST_ASSERT_EQUAL_HEX16(bundle, after_stale);
+    TEST_ASSERT_EQUAL_HEX16(bundle & ~(1 << RMAKER_CLOUD_EVENT_FLAG_POS_getGroupInfo), after_fresh);
+    TEST_ASSERT_EQUAL_INT(0, done_sends);
+    TEST_ASSERT_EQUAL_HEX16(1 << RMAKER_CLOUD_EVENT_FLAG_POS_getGroupInfo, uncommitted);
+}
+
+static osal_err_t __publish_ok(osal_mqtt_event_loop_channel_t *channel, const char *topic, size_t topic_len,
+                               void *data, size_t data_len, osal_mqtt_QoS_t qos, bool retain)
+{
+    (void)channel; (void)topic; (void)topic_len; (void)data; (void)data_len; (void)qos; (void)retain;
+    return OSAL_ERR_OK;
+}
+
+void test_bridge_accessors_remove_child_on_work_queue(void)
+{
+    __setup();
+    esp_rmaker_bridge_child_handle_t a = bridge_internal_test_seed_child("A", "lid_a", "test--A");
+    esp_rmaker_bridge_child_handle_t b = bridge_internal_test_seed_child("B", "lid_b", "test--B");
+    TEST_ASSERT_NOT_NULL(a);
+    TEST_ASSERT_NOT_NULL(b);
+    osal_mqtt_impl_t saved_impl = esp_rmaker_mqtt_impl;
+    esp_rmaker_runtime_gate_set_active(true);
+
+    /* A failed publish keeps the child, so that the app can remove it again */
+    a->state = RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE;
+    esp_rmaker_mqtt_impl.publish = __publish_count;
+    bridge_internal_test_run_remove_child("lid_a");
+    bool kept_on_failure = bridge_internal_find_by_local_id("lid_a") == a;
+    esp_rmaker_bridge_child_state_t state_after_failure = a->state;
+
+    /* A sent remove frees the slot */
+    a->state = RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE;
+    esp_rmaker_mqtt_impl.publish = __publish_ok;
+    bridge_internal_test_run_remove_child("lid_a");
+    bool freed = bridge_internal_find_by_local_id("lid_a") == NULL;
+
+    /* A task for a child that is not PENDING_REMOVE does nothing */
+    bridge_internal_test_run_remove_child("lid_b");
+    bool other_kept = bridge_internal_find_by_local_id("lid_b") == b;
+    esp_rmaker_bridge_child_state_t other_state = b->state;
+
+    esp_rmaker_runtime_gate_set_active(false);
+    esp_rmaker_mqtt_impl = saved_impl;
+    __teardown();
+
+    TEST_ASSERT_TRUE(kept_on_failure);
+    TEST_ASSERT_EQUAL(RMNG_BRIDGE_CHILD_STATE_READY, state_after_failure);
+    TEST_ASSERT_TRUE(freed);
+    TEST_ASSERT_TRUE(other_kept);
+    TEST_ASSERT_EQUAL(RMNG_BRIDGE_CHILD_STATE_READY, other_state);
 }
 
 /* find_by_thing_name / find_by_local_id round-trip *************************/

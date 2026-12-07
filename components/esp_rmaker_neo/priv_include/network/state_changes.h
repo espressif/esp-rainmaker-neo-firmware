@@ -93,6 +93,7 @@ typedef struct esp_rmaker_state_update_info_t {
     /** Flag-specific value bag. Active member is selected by ``flags``. */
     esp_rmaker_state_update_flag_payload_t flag_payload;
     uint64_t timestamp_ms;
+    bool ts_queued; /**< The timeseries point of this value is in the timeseries queue. */
     struct esp_rmaker_state_update_info_t *next;
 } esp_rmaker_state_update_info_t;
 

@@ -23,6 +23,7 @@
 #include "osal_task.h"
 #include "osal_ticks.h"
 
+#include "core_internal.h"
 #include "network/cloud/events.h"
 #include "network/cloud/manager_internal.h"
 #include "network/cloud/server_config.h"
@@ -83,7 +84,7 @@ static void __init_fresh(void)
 
 static void __dispatch(const char *payload)
 {
-    cloud_manager_internal_dispatch_payload(&esp_rmaker_topic_ctx_self, payload, strlen(payload));
+    cloud_manager_internal_dispatch_payload(&esp_rmaker_topic_ctx_self, esp_rmaker_core_connection_gen(), payload, strlen(payload));
 }
 
 static void __assert_value(esp_rmaker_server_config_key_t key, const char *expected)

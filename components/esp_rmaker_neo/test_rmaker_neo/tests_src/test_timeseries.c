@@ -24,6 +24,13 @@
 
 #include "node/node_timeseries.c"
 #include "esp_rmaker_runtime_gate.h"
+#include "core_internal.h"
+
+#ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
+#include "bridge/bridge_internal.h"
+#include "node_internal.h"
+#include "osal_event_loop.h"
+#endif
 
 static const char *TEST_TAG = "test_timeseries";
 
@@ -634,6 +641,7 @@ void test_timeseries_failed_publish_keeps_queue_order(void)
     osal_mqtt_impl_t saved_impl = esp_rmaker_mqtt_impl;
     esp_rmaker_mqtt_impl.publish = __publish_fail;
     esp_rmaker_runtime_gate_set_active(true);
+    esp_rmaker_topic_ctx_self_group_confirmed(esp_rmaker_core_connection_gen());
 
     const char *param_names[] = {"t1", "t2", "t3"};
     test_timeseries_data_t expected[3];
@@ -648,6 +656,7 @@ void test_timeseries_failed_publish_keeps_queue_order(void)
 
     __timeseries_publish_task(NULL);
 
+    esp_rmaker_topic_ctx_self_group_confirmed(0);
     esp_rmaker_runtime_gate_set_active(false);
     esp_rmaker_mqtt_impl = saved_impl;
 
@@ -679,6 +688,7 @@ void test_timeseries_bad_entry_is_dropped(void)
     esp_rmaker_mqtt_impl.publish = __publish_count;
     s_publish_count = 0;
     esp_rmaker_runtime_gate_set_active(true);
+    esp_rmaker_topic_ctx_self_group_confirmed(esp_rmaker_core_connection_gen());
 
     /* No timezone, so the JSON conversion always fails. */
     __timeseries_data_t bad = __create_test_data("bad", esp_rmaker_int(0), false, TEST_TIMESTAMP_BASE);
@@ -694,6 +704,7 @@ void test_timeseries_bad_entry_is_dropped(void)
 
     __timeseries_publish_task(NULL);
 
+    esp_rmaker_topic_ctx_self_group_confirmed(0);
     esp_rmaker_runtime_gate_set_active(false);
     esp_rmaker_mqtt_impl = saved_impl;
 
@@ -705,3 +716,69 @@ void test_timeseries_bad_entry_is_dropped(void)
     TEST_ASSERT_NULL(__get_next_payload());
     TEST_ASSERT_EQUAL(ESP_RMAKER_OK, timeseries_deinit());
 }
+
+void test_timeseries_waits_for_group_confirmed(void)
+{
+    esp_rmaker_topic_ctx_self_group_confirmed(0);
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, timeseries_init());
+    osal_mqtt_impl_t saved_impl = esp_rmaker_mqtt_impl;
+    esp_rmaker_mqtt_impl.publish = __publish_count;
+    s_publish_count = 0;
+    esp_rmaker_runtime_gate_set_active(true);
+
+    test_timeseries_data_t expected = {"held", esp_rmaker_int(1), false, TEST_TIMESTAMP_BASE};
+    __timeseries_data_t data = __create_test_data(expected.path, expected.val, false, expected.timestamp);
+    data.topic_ctx = &esp_rmaker_topic_ctx_self;
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, __timeseries_push_data(&data));
+
+    __timeseries_publish_task(NULL);
+
+    esp_rmaker_runtime_gate_set_active(false);
+    esp_rmaker_mqtt_impl = saved_impl;
+
+    TEST_ASSERT_EQUAL(0, s_publish_count);
+    char *payload = __get_next_payload();
+    TEST_ASSERT_NOT_NULL(payload);
+    __validate_json_payload(payload, &expected);
+    free(payload);
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, timeseries_deinit());
+}
+
+#ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
+void test_timeseries_removed_child_entry_is_dropped(void)
+{
+    osal_event_loop_create_default();
+    bridge_internal_deinit();
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, timeseries_init());
+    osal_mqtt_impl_t saved_impl = esp_rmaker_mqtt_impl;
+    esp_rmaker_mqtt_impl.publish = __publish_count;
+    s_publish_count = 0;
+    esp_rmaker_runtime_gate_set_active(true);
+    esp_rmaker_topic_ctx_self_group_confirmed(esp_rmaker_core_connection_gen());
+
+    esp_rmaker_bridge_child_handle_t child = bridge_internal_test_seed_child("A", "lid_a", "test--A");
+    TEST_ASSERT_NOT_NULL(child);
+    __timeseries_data_t orphan = __create_test_data("orphan", esp_rmaker_int(0), false, TEST_TIMESTAMP_BASE);
+    orphan.topic_ctx = esp_rmaker_node_topic_ctx(bridge_internal_child_node(child));
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, __timeseries_push_data(&orphan));
+    __timeseries_data_t self = __create_test_data("self", esp_rmaker_int(1), false, TEST_TIMESTAMP_BASE + 1);
+    self.topic_ctx = &esp_rmaker_topic_ctx_self;
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, __timeseries_push_data(&self));
+
+    /* The child goes away while its entry is at the head of the queue */
+    bridge_internal_deinit();
+    __timeseries_publish_task(NULL);
+    __timeseries_publish_task(NULL);
+    char *left = __get_next_payload();
+
+    esp_rmaker_topic_ctx_self_group_confirmed(0);
+    esp_rmaker_runtime_gate_set_active(false);
+    esp_rmaker_mqtt_impl = saved_impl;
+    free(left);
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, timeseries_deinit());
+    osal_event_loop_delete_default();
+
+    TEST_ASSERT_EQUAL(1, s_publish_count);
+    TEST_ASSERT_NULL(left);
+}
+#endif

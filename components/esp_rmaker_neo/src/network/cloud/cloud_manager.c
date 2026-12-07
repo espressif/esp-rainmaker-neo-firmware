@@ -83,12 +83,12 @@ typedef struct {
 typedef struct {
     esp_rmaker_network_payload_t *p_payload;
     const esp_rmaker_topic_ctx_t *ctx;
+    uint32_t conn_gen; /**< Connection generation at receive time */
 } __cloud_manager_dispatch_task_arg_t;
 
 typedef struct {
     uint32_t sub_channel;
     esp_rmaker_cloud_event_builder_t builder;
-    esp_rmaker_cloud_event_version_response_cb_t version_response_cb;
 } esp_rmaker_cloud_version_retry_context_t;
 
 /* Constants **********************************************************************/
@@ -522,6 +522,7 @@ static void __cloud_manager_subscribe_cb( const char *topic, size_t topic_len, v
     }
     arg->p_payload = p_payload;
     arg->ctx = &esp_rmaker_topic_ctx_self;
+    arg->conn_gen = esp_rmaker_core_connection_gen();
 
     /* Add to work queue */
     esp_rmaker_error_t err = esp_rmaker_work_queue_add_task(__payload_handler_task, arg);
@@ -539,7 +540,7 @@ static void __cloud_manager_subscribe_cb( const char *topic, size_t topic_len, v
  * Self path: ``ctx == &esp_rmaker_topic_ctx_self``.
  * Child path: ``ctx`` is the slot's stable topic ctx pointer.
  */
-static void __dispatch_parsed_payload(const esp_rmaker_topic_ctx_t *ctx, const char *payload_str, size_t payload_len)
+static void __dispatch_parsed_payload(const esp_rmaker_topic_ctx_t *ctx, uint32_t conn_gen, const char *payload_str, size_t payload_len)
 {
     jparse_ctx_t jctx;
     if (json_parse_start(&jctx, (char *)payload_str, (int)payload_len) != 0) {
@@ -575,6 +576,7 @@ static void __dispatch_parsed_payload(const esp_rmaker_topic_ctx_t *ctx, const c
             .events_processed = 0,
             .events_pending = 0,
             .ctx = ctx,
+            .conn_gen = conn_gen,
         };
 
         for (int i = 0; i < num_events; i++) {
@@ -609,6 +611,17 @@ static void __dispatch_parsed_payload(const esp_rmaker_topic_ctx_t *ctx, const c
             }
         }
 
+        if (conn_gen == esp_rmaker_core_connection_gen()) {
+            if (ctx == &esp_rmaker_topic_ctx_self) {
+                esp_rmaker_core_cloud_info_replied(events_tracker.events_processed);
+            }
+#ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
+            else {
+                bridge_internal_child_cloud_info_replied(bridge_internal_child_from_ctx(ctx), events_tracker.events_processed);
+            }
+#endif
+        }
+
         uint16_t pending_events = __send_any_pending_events(&events_tracker);
 
         /* Version retry on details-fetch failure is wired for the self
@@ -626,7 +639,7 @@ static void __dispatch_parsed_payload(const esp_rmaker_topic_ctx_t *ctx, const c
     json_parse_end(&jctx);
 }
 
-void cloud_manager_internal_dispatch_payload(const esp_rmaker_topic_ctx_t *ctx, const char *payload_str, size_t payload_len)
+void cloud_manager_internal_dispatch_payload(const esp_rmaker_topic_ctx_t *ctx, uint32_t conn_gen, const char *payload_str, size_t payload_len)
 {
     if (!payload_str || payload_len == 0) {
         return;
@@ -634,7 +647,7 @@ void cloud_manager_internal_dispatch_payload(const esp_rmaker_topic_ctx_t *ctx, 
     if (!ctx) {
         ctx = &esp_rmaker_topic_ctx_self;
     }
-    __dispatch_parsed_payload(ctx, payload_str, payload_len);
+    __dispatch_parsed_payload(ctx, conn_gen, payload_str, payload_len);
 }
 
 static void __payload_handler_task(void *arg_in)
@@ -655,7 +668,7 @@ static void __payload_handler_task(void *arg_in)
     }
     esp_rmaker_network_payload_t *p_payload = arg->p_payload;
     if (p_payload) {
-        __dispatch_parsed_payload(arg->ctx,
+        __dispatch_parsed_payload(arg->ctx, arg->conn_gen,
                                   (const char *)p_payload->payload,
                                   p_payload->payload_len);
         esp_rmaker_network_free_payload(p_payload);
@@ -927,27 +940,18 @@ static esp_rmaker_error_t __version_retry_task(void *p_context_arg)
 
     uint32_t sub_channel = p_context->sub_channel;
 
-    esp_rmaker_error_t err = ESP_RMAKER_OK;
     esp_rmaker_cloud_event_t event;
-    esp_rmaker_cloud_events_tracker_t events_tracker = {0};
     if (p_context->builder(&event) != ESP_RMAKER_OK) {
         OSAL_LOGE(TAG, "Failed to get version for channel %" PRIu32, sub_channel);
-        err = ESP_RMAKER_INVALID_ARG;
-        goto __version_retry_task_fail;
+        return ESP_RMAKER_INVALID_ARG;
     }
-    /* Version retry is self-only (see dispatch path). */
-    events_tracker.ctx = &esp_rmaker_topic_ctx_self;
-    err = esp_rmaker_cloud_manager_send(&esp_rmaker_topic_ctx_self, &event, 1, sub_channel);
+    /* Version retry is self-only (see dispatch path). A failed send keeps the stored version. */
+    esp_rmaker_error_t err = esp_rmaker_cloud_manager_send(&esp_rmaker_topic_ctx_self, &event, 1, sub_channel);
     if (err != ESP_RMAKER_OK) {
         OSAL_LOGE(TAG, "Failed to send version for channel %" PRIu32 " with esp_rmaker_error_t: %d", sub_channel, err);
-        err = ESP_RMAKER_FAIL;
-        goto __version_retry_task_fail;
+        return ESP_RMAKER_FAIL;
     }
     return ESP_RMAKER_OK;
-
-__version_retry_task_fail:
-    p_context->version_response_cb(&events_tracker, -1);
-    return err;
 }
 
 /* Public function definitions ****************************************************/
@@ -993,12 +997,10 @@ esp_rmaker_error_t esp_rmaker_cloud_manager_init(void)
     version_retry_contexts.sched = (esp_rmaker_cloud_version_retry_context_t) {
         .sub_channel = MQTT_CHANNEL_SUB_CLOUD_MANAGER_VERSION_SCHEDULE,
         .builder = esp_rmaker_cloud_event_getSchedVer,
-        .version_response_cb = esp_rmaker_cloud_event_response_getSchedVer,
     };
     version_retry_contexts.trigger = (esp_rmaker_cloud_version_retry_context_t) {
         .sub_channel = MQTT_CHANNEL_SUB_CLOUD_MANAGER_VERSION_TRIGGER,
         .builder = esp_rmaker_cloud_event_getTriggerVer,
-        .version_response_cb = esp_rmaker_cloud_event_response_getTriggerVer,
     };
 
     version_retry_manager_contexts.sched = (retry_manager_context_t) {

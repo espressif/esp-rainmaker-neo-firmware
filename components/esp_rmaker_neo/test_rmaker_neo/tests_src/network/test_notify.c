@@ -21,6 +21,7 @@
 #include "data_model_internal.h"
 #include "node_internal.h"
 #include "network/mqtt_topics.h"
+#include "core_internal.h"
 
 #ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
 #include "esp_rmaker_bridge.h"
@@ -28,6 +29,8 @@
 #endif
 
 #include "osal_event_loop.h"
+#include "osal_task.h"
+#include "osal_ticks.h"
 
 #include <string.h>
 
@@ -100,7 +103,69 @@ void test_notify_send_payload_generator_fail(void)
         .data = NULL,
     };
 
-    TEST_ASSERT_EQUAL(ESP_RMAKER_FAIL, esp_rmaker_notify_send(&notification));
+    esp_rmaker_topic_ctx_self_group_confirmed(esp_rmaker_core_connection_gen());
+    esp_rmaker_error_t err = esp_rmaker_notify_send(&notification);
+    esp_rmaker_topic_ctx_self_group_confirmed(0);
+    TEST_ASSERT_EQUAL(ESP_RMAKER_FAIL, err);
+}
+
+void test_notify_send_waits_for_group_confirmed(void)
+{
+    esp_rmaker_topic_ctx_self_group_confirmed(0);
+    esp_rmaker_notification_t notification = {
+        .report_payload_fn = __test_notify_payload_fail,
+        .data = NULL,
+    };
+    osal_mqtt_impl_t saved_impl = esp_rmaker_mqtt_impl;
+    esp_rmaker_mqtt_impl.publish = __spy_publish;
+    __spy_publish_count = 0;
+    esp_rmaker_error_t err = esp_rmaker_notify_send(&notification);
+    esp_rmaker_mqtt_impl = saved_impl;
+
+    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_STATE, err);
+    TEST_ASSERT_EQUAL(0, __spy_publish_count);
+}
+
+static esp_rmaker_error_t __test_notify_payload_ok(json_gen_str_t *jptr, void *data, bool is_sizing)
+{
+    (void)data;
+    (void)is_sizing;
+    return json_gen_obj_set_bool(jptr, "push", true) == 0 ? ESP_RMAKER_OK : ESP_RMAKER_FAIL;
+}
+
+void test_notify_send_sync_holds_until_group_confirmed(void)
+{
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, esp_rmaker_notify_init());
+    esp_rmaker_notification_t notification = {
+        .report_payload_fn = __test_notify_payload_ok,
+        .data = NULL,
+    };
+    osal_mqtt_impl_t saved_impl = esp_rmaker_mqtt_impl;
+    esp_rmaker_mqtt_impl.publish = __spy_publish;
+
+    /* The gate stays closed for the full timeout, so nothing goes out */
+    esp_rmaker_topic_ctx_self_group_confirmed(0);
+    __spy_publish_count = 0;
+    osal_tick_type_t start = osal_task_get_tick_count();
+    esp_rmaker_error_t err_closed = esp_rmaker_notify_send_sync(&notification, 100);
+    osal_tick_type_t waited = osal_task_get_tick_count() - start;
+    int count_closed = __spy_publish_count;
+
+    /* An open gate publishes; no PUBACK arrives here, so the wait times out */
+    esp_rmaker_topic_ctx_self_group_confirmed(esp_rmaker_core_connection_gen());
+    __spy_publish_count = 0;
+    esp_rmaker_error_t err_open = esp_rmaker_notify_send_sync(&notification, 100);
+    int count_open = __spy_publish_count;
+
+    esp_rmaker_topic_ctx_self_group_confirmed(0);
+    esp_rmaker_mqtt_impl = saved_impl;
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, esp_rmaker_notify_deinit());
+
+    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_STATE, err_closed);
+    TEST_ASSERT_TRUE(waited >= osal_ticks_from_ms(100));
+    TEST_ASSERT_EQUAL(0, count_closed);
+    TEST_ASSERT_EQUAL(ESP_RMAKER_TIMEOUT, err_open);
+    TEST_ASSERT_EQUAL(1, count_open);
 }
 
 void test_notify_send_push_no_node_rejected(void)
@@ -163,6 +228,7 @@ void test_notify_send_push_routes_by_update_id(void)
     TEST_ASSERT_NOT_NULL(node);
 
     esp_rmaker_param_t *self_param = __add_param_to_node(node, "notify_dev", "alarm");
+    esp_rmaker_topic_ctx_self_group_confirmed(esp_rmaker_core_connection_gen());
 
     char expected_self[MQTT_TOPIC_BUFFER_SIZE];
     char actual_self[MQTT_TOPIC_BUFFER_SIZE];
@@ -209,6 +275,7 @@ void test_notify_send_push_routes_by_update_id(void)
     /* Tear down before asserting: a failing assertion aborts the test, and leaving the node,
      * the seeded child or the event loop behind would cascade into every later test in the
      * suite and bury this failure. */
+    esp_rmaker_topic_ctx_self_group_confirmed(0);
     esp_rmaker_node_clear_stored_values(node);
     esp_rmaker_node_deinit(node);
 #ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
@@ -253,6 +320,7 @@ void test_notify_param_update_and_notify_publishes_push(void)
     TEST_ASSERT_NOT_NULL(node);
 
     esp_rmaker_param_t *param = __add_param_to_node(node, "notify_dev", "alarm");
+    esp_rmaker_topic_ctx_self_group_confirmed(esp_rmaker_core_connection_gen());
 
     char expected_topic[MQTT_TOPIC_BUFFER_SIZE];
     char actual_topic[MQTT_TOPIC_BUFFER_SIZE];
@@ -291,6 +359,7 @@ void test_notify_param_update_and_notify_publishes_push(void)
     esp_rmaker_mqtt_impl = saved_impl;
 
     /* Tear down before asserting - see test_notify_send_push_routes_by_update_id. */
+    esp_rmaker_topic_ctx_self_group_confirmed(0);
     esp_rmaker_node_clear_stored_values(node);
     esp_rmaker_node_deinit(node);
     osal_event_loop_delete_default();

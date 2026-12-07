@@ -38,6 +38,8 @@
 #include "osal_log.h"
 #include "osal_mem_alloc.h"
 #include "osal_semaphore.h"
+#include "osal_task.h"
+#include "osal_ticks.h"
 
 /* Event flags includes */
 #include "event_flags.h"
@@ -50,6 +52,11 @@
  * i.e., {"notify":{}} (14 characters, including the null terminator)
  */
 #define RMAKER_NOTIFY_PAYLOAD_MIN_SIZE 14
+
+/**
+ * @brief Poll interval of esp_rmaker_notify_send_sync while the self group is not confirmed.
+ */
+#define RMAKER_NOTIFY_GROUP_POLL_MS 50
 
 /* Variables **********************************************************************/
 
@@ -206,6 +213,10 @@ static esp_rmaker_error_t __notify_send_with_ctx(const esp_rmaker_topic_ctx_t *c
     if (p_notification == NULL || p_notification->report_payload_fn == NULL) {
         return ESP_RMAKER_INVALID_ARG;
     }
+    if (!esp_rmaker_topic_ctx_group_usable(ctx)) {
+        OSAL_LOGW(TAG, "Group info not confirmed yet; dropping notification");
+        return ESP_RMAKER_INVALID_STATE;
+    }
 
     esp_rmaker_error_t err;
 
@@ -298,8 +309,14 @@ esp_rmaker_error_t esp_rmaker_notify_send_sync(esp_rmaker_notification_t *p_noti
         return ESP_RMAKER_INVALID_STATE;
     }
 
-    /* Clear any stale completion from a prior notification so the wait below tracks this
-     * publish only (non-blocking; binary sem holds at most one). */
+    /* Hold the send until the getGroupInfo reply; the hold uses part of timeout_ms */
+    uint32_t waited_ms = 0;
+    while (!esp_rmaker_topic_ctx_group_usable(&esp_rmaker_topic_ctx_self) && waited_ms < timeout_ms) {
+        osal_task_delay(osal_ticks_from_ms(RMAKER_NOTIFY_GROUP_POLL_MS));
+        waited_ms += RMAKER_NOTIFY_GROUP_POLL_MS;
+    }
+
+    /* Clear any stale completion, so the wait below tracks this publish only */
     (void) osal_semaphore_take(__notify_flush_sem, 0);
 
     esp_rmaker_error_t err = __notify_send_with_ctx(&esp_rmaker_topic_ctx_self, p_notification);
@@ -308,7 +325,8 @@ esp_rmaker_error_t esp_rmaker_notify_send_sync(esp_rmaker_notification_t *p_noti
     }
 
     /* Block until the QoS1 PUBACK is delivered (or timeout). */
-    osal_err_t sem_err = osal_semaphore_take(__notify_flush_sem, osal_ticks_from_ms(timeout_ms));
+    uint32_t left_ms = waited_ms < timeout_ms ? timeout_ms - waited_ms : 0;
+    osal_err_t sem_err = osal_semaphore_take(__notify_flush_sem, osal_ticks_from_ms(left_ms));
     if (sem_err != OSAL_ERR_OK) {
         OSAL_LOGW(TAG, "Notify publish not confirmed within %u ms", (unsigned) timeout_ms);
         return ESP_RMAKER_TIMEOUT;

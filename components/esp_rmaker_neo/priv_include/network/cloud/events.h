@@ -76,6 +76,7 @@ typedef struct {
     uint16_t events_processed; /**< Events that have been processed. */
     uint16_t events_pending; /**< After processing, the number of events that are pending a send. */
     const esp_rmaker_topic_ctx_t *ctx; /**< Topic ctx for the source payload (NULL -> self). */
+    uint32_t conn_gen; /**< MQTT connection generation on which the source payload arrived. */
 } esp_rmaker_cloud_events_tracker_t;
 
 /**
@@ -84,13 +85,6 @@ typedef struct {
  * @return ESP_RMAKER_OK on success, otherwise error code.
  */
 typedef esp_rmaker_error_t (*esp_rmaker_cloud_event_builder_t)(esp_rmaker_cloud_event_t *p_event);
-
-/**
- * @brief Function pointer to handle a cloud event version response.
- * @param[in] p_events_tracker Pointer to the events tracker.
- * @param[in] version Version number.
- */
-typedef void (*esp_rmaker_cloud_event_version_response_cb_t)(esp_rmaker_cloud_events_tracker_t *p_events_tracker, int version);
 
 /**
  * @brief Function pointer to handle a cloud event details response.
@@ -302,6 +296,13 @@ esp_rmaker_error_t esp_rmaker_cloud_event_getTriggerDetails(esp_rmaker_cloud_eve
  * @param[in] version Version number the details belong to.
  */
 void esp_rmaker_cloud_event_response_getTriggerDetails(esp_rmaker_cloud_events_tracker_t *p_events_tracker, const char *trigger_details, int version);
+
+/**
+ * @brief Discard the partial schedule and trigger version/details handshakes of a node.
+ * @note The stored versions do not change.
+ * @param[in] ctx Topic context of the node (self or a bridge child).
+ */
+void esp_rmaker_cloud_events_reset_version_progress(const esp_rmaker_topic_ctx_t *ctx);
 
 /**
  * @brief Set cloud event 'setNodeConfig'.

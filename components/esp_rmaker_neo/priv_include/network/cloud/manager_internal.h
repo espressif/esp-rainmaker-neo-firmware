@@ -17,6 +17,7 @@
 #define __CLOUD_MANAGER_INTERNAL_H__
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "network/mqtt_topics.h"
 
@@ -34,8 +35,10 @@ extern "C" {
  *
  * This is the same body as the cloud manager's own work-queue task,
  * exposed for the bridge subscriber filter-#5 dispatch.
+ * @note Call it on the work queue; ``conn_gen`` is the connection generation at receive time.
  */
 void cloud_manager_internal_dispatch_payload(const esp_rmaker_topic_ctx_t *ctx,
+        uint32_t conn_gen,
         const char *payload_str,
         size_t payload_len);
 

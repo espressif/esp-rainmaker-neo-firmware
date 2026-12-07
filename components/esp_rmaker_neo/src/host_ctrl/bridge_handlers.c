@@ -484,9 +484,12 @@ static void __handle_remove_child(uint8_t *payload, size_t payload_length)
 
     int elapsed = 0;
     bool gone = false;
+    bool failed = false;
     while (elapsed <= timeout_ms) {
-        if (!local_id_copy || bridge_internal_find_by_local_id(local_id_copy) == NULL) {
-            gone = true;
+        /* A failed removeChild publish sets the child back to READY */
+        if (!local_id_copy || !bridge_internal_remove_pending_by_local_id(local_id_copy)) {
+            gone = !local_id_copy || bridge_internal_find_by_local_id(local_id_copy) == NULL;
+            failed = !gone;
             break;
         }
         osal_task_delay(osal_ticks_from_ms(BRIDGE_HOST_CTRL_POLL_MS));
@@ -494,6 +497,10 @@ static void __handle_remove_child(uint8_t *payload, size_t payload_length)
     }
     free(local_id_copy);
 
+    if (failed) {
+        esp_rmaker_host_ctrl_send_response(RMAKER_HOST_CTRL_RESPONSE_CHAR_ERROR);
+        return;
+    }
     if (!gone) {
         esp_rmaker_host_ctrl_send_response(RMAKER_HOST_CTRL_RESPONSE_CHAR_TIMEOUT);
         return;

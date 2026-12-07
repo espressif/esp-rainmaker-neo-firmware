@@ -28,7 +28,9 @@
 
 #include "esp_rmaker_common_events.h"
 #include "esp_rmaker_work_queue.h"
+#include "esp_rmaker_runtime_gate.h"
 #include "osal_event_loop.h"
+#include "retry/manager.h"
 
 /* Crypto + hex utilities for NVS key derivation. */
 #include "util/esp_rmaker_crypto.h"
@@ -47,6 +49,13 @@
 #include <stdlib.h>
 
 static const char *TAG = "rmng_br_core";
+
+/* Base delay of the child cloud-info retry; it is also the first reply timeout, like self */
+#define RMAKER_BRIDGE_CLOUD_INFO_BASE_DELAY_MS 5000
+
+/* Events of the child cloud-info bundle */
+#define RMAKER_BRIDGE_CLOUD_INFO_EVENTS ((uint16_t)((1 << RMAKER_CLOUD_EVENT_FLAG_POS_getGroupInfo) | \
+    (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getSchedVer) | (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getTriggerVer)))
 
 /* Slot pool ******************************************************************/
 
@@ -116,6 +125,13 @@ static bool __has_disconnected = false;
 
 /** Guard for the child pool and per-child mutable fields. */
 static osal_semaphore_handle_t __children_mutex = NULL;
+
+/** One retry for every child bundle that has no usable reply */
+static retry_manager_context_t __cloud_info_retry;
+
+static esp_rmaker_error_t __cloud_info_retry_work_fn(void *unused);
+
+static void __remove_child_task(void *arg);
 
 #if CONFIG_ESP_RMAKER_NEO_HOST_CTRL
 /** Single registered per-child event observer + its private cookie.
@@ -383,6 +399,18 @@ esp_rmaker_bridge_child_handle_t bridge_internal_find_by_local_id(const char *br
     return c;
 }
 
+bool bridge_internal_remove_pending_by_local_id(const char *bridge_local_id)
+{
+    if (!bridge_local_id) {
+        return false;
+    }
+    __lock();
+    struct esp_rmaker_bridge_child *c = __find_by_local_id_locked(bridge_local_id);
+    bool pending = c && c->state == RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE;
+    __unlock();
+    return pending;
+}
+
 esp_rmaker_bridge_child_handle_t bridge_internal_find_by_nvs_key(const char *nvs_key)
 {
     if (!nvs_key || !nvs_key[0]) {
@@ -520,7 +548,43 @@ void bridge_internal_child_set_group_setup_done(esp_rmaker_bridge_child_handle_t
     __unlock();
 }
 
+void bridge_internal_child_cloud_info_replied(esp_rmaker_bridge_child_handle_t child, uint16_t events)
+{
+    if (!child) {
+        return;
+    }
+    __lock();
+    if (__slot_of(child)->in_use) {
+        child->cloud_info_missing &= (uint16_t)~events;
+    }
+    __unlock();
+}
+
+uint16_t bridge_internal_child_cloud_info_missing(esp_rmaker_bridge_child_handle_t child)
+{
+    if (!child) {
+        return 0;
+    }
+    __lock();
+    uint16_t missing = __slot_of(child)->in_use ? child->cloud_info_missing : 0;
+    __unlock();
+    return missing;
+}
+
 /* Test-only helpers ********************************************************/
+
+esp_rmaker_error_t bridge_internal_test_run_cloud_info_retry(void)
+{
+    return __cloud_info_retry_work_fn(NULL);
+}
+
+void bridge_internal_test_run_remove_child(const char *bridge_local_id)
+{
+    char *local_id = bridge_local_id ? OSAL_STRDUP_EXTRAM(bridge_local_id) : NULL;
+    if (local_id) {
+        __remove_child_task(local_id);
+    }
+}
 
 esp_rmaker_bridge_child_handle_t bridge_internal_test_seed_child(
     const char *child_suffix, const char *bridge_local_id, const char *thing_name)
@@ -580,17 +644,12 @@ esp_rmaker_error_t bridge_internal_test_free_pool(void)
  * those are group-global, and the bridge's own response applies to all
  * children in the group.
  */
-static void bridge_internal_child_on_connect_task(void *child_arg)
+static void __send_child_cloud_info(esp_rmaker_bridge_child_handle_t child)
 {
-    esp_rmaker_bridge_child_handle_t child = (esp_rmaker_bridge_child_handle_t)child_arg;
-    if (!child) {
-        return;
-    }
     const esp_rmaker_topic_ctx_t *ctx = esp_rmaker_node_topic_ctx(bridge_internal_child_node(child));
     if (!ctx) {
         return;
     }
-
     esp_rmaker_cloud_event_t events[3] = {0};
     esp_rmaker_cloud_event_t *p = events;
     esp_rmaker_error_t err;
@@ -611,10 +670,67 @@ static void bridge_internal_child_on_connect_task(void *child_arg)
         return;
     }
 
+    /* Set before the send, so that a failed send is also sent again */
+    __lock();
+    if (__slot_of(child)->in_use) {
+        child->cloud_info_missing = RMAKER_BRIDGE_CLOUD_INFO_EVENTS;
+    }
+    __unlock();
+
     err = esp_rmaker_cloud_manager_send(ctx, events, sizeof(events) / sizeof(events[0]), MQTT_CHANNEL_SUB_CLOUD_MANAGER_BRIDGE_CHILD_CLOUD_INFO);
     if (err != ESP_RMAKER_OK) {
         OSAL_LOGE(TAG, "child on-connect: cloud_manager_send failed: %d", err);
     }
+}
+
+/* Sends the bundle again to each committed child with a missing reply; stops when none is left */
+static esp_rmaker_error_t __cloud_info_retry_work_fn(void *unused)
+{
+    (void)unused;
+    if (!esp_rmaker_should_do_work() || !__child_pool) {
+        return ESP_RMAKER_OK;
+    }
+    bool resent = false;
+    for (size_t i = 0; i < CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN; i++) {
+        struct __bridge_child_slot *s = &__child_pool[i];
+        __lock();
+        bool due = s->in_use && s->child.state == RMNG_BRIDGE_CHILD_STATE_READY &&
+                   s->child.devices_committed && s->child.cloud_info_missing != 0;
+        __unlock();
+        if (due) {
+            __send_child_cloud_info(&s->child);
+            resent = true;
+        }
+    }
+    if (resent) {
+        retry_manager_resume_context(&__cloud_info_retry);
+    }
+    return ESP_RMAKER_OK;
+}
+
+/* Restarts the reply timeout at the base delay */
+static void __cloud_info_retry_restart_task(void *unused)
+{
+    (void)unused;
+    retry_manager_stop_context(&__cloud_info_retry);
+    retry_manager_resume_context(&__cloud_info_retry);
+}
+
+static void bridge_internal_child_on_connect_task(void *child_arg)
+{
+    esp_rmaker_bridge_child_handle_t child = (esp_rmaker_bridge_child_handle_t)child_arg;
+    if (!child) {
+        return;
+    }
+    const esp_rmaker_topic_ctx_t *ctx = esp_rmaker_node_topic_ctx(bridge_internal_child_node(child));
+    if (!ctx) {
+        return;
+    }
+    /* Each connect starts a new version/details handshake */
+    esp_rmaker_cloud_events_reset_version_progress(ctx);
+
+    __send_child_cloud_info(child);
+    __cloud_info_retry_restart_task(NULL);
 
     /* Rehydrate this child's automation triggers from NVS now that its
      * devices are committed (trigger paths reference child params). A
@@ -670,8 +786,8 @@ static void __bridge_on_mqtt_state(void *unused_arg, osal_event_base_t base, int
         return;
     }
     if (!__has_disconnected) {
-        /* First connect - nothing to recover. commit_devices drives the
-         * initial cloud-info publish for each child. */
+        /* First connect: send again the bundles that commit_devices sent before the connection */
+        esp_rmaker_work_queue_add_task(__cloud_info_retry_restart_task, NULL);
         return;
     }
     __has_disconnected = false;
@@ -881,6 +997,18 @@ esp_rmaker_error_t bridge_internal_init(void)
         return err;
     }
 
+    __cloud_info_retry = (retry_manager_context_t) {
+        .backoff = {
+            .base_delay_ms = RMAKER_BRIDGE_CLOUD_INFO_BASE_DELAY_MS,
+            .reset_on_success = false,
+            .ctx = ESP_RMAKER_BACKOFF_DEFAULT_RETRY_CONTEXT(),
+        },
+        .task = {
+            .func = __cloud_info_retry_work_fn,
+            .priv_data = NULL,
+        },
+    };
+
     /* Subscribe to MQTT connection events so we re-issue the per-child cloud-info
      * bundle on every reconnect. */
     osal_err_t reg_err = osal_event_handler_register(RMAKER_COMMON_EVENT, RMAKER_MQTT_EVENT_CONNECTED, __bridge_on_mqtt_state, NULL);
@@ -914,6 +1042,7 @@ esp_rmaker_error_t bridge_internal_deinit(void)
     if (!__initialized) {
         return ESP_RMAKER_OK;
     }
+    retry_manager_stop_context(&__cloud_info_retry);
     /* Free all live child slots first. The mutex is still alive at this
      * point so the existing free path is safe. */
     __lock();
@@ -957,7 +1086,13 @@ esp_rmaker_error_t esp_rmaker_bridge_add_child(const char *child_suffix, const c
     }
 
     __lock();
-    if (__find_by_local_id_locked(bridge_local_id) != NULL) {
+    struct esp_rmaker_bridge_child *known = __find_by_local_id_locked(bridge_local_id);
+    if (known && known->state == RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE) {
+        __unlock();
+        OSAL_LOGW(TAG, "add_child: bridge_local_id waits for its remove; add again after REMOVED");
+        return ESP_RMAKER_INVALID_STATE;
+    }
+    if (known != NULL) {
         /* Already known locally - caller should subscribe to the event
          * loop to learn about the existing child rather than calling
          * again. Treat as a no-op success. */
@@ -987,6 +1122,36 @@ esp_rmaker_error_t esp_rmaker_bridge_add_child(const char *child_suffix, const c
     return ESP_RMAKER_OK;
 }
 
+/* Sets a PENDING_REMOVE child back to READY, so that the app can remove it again */
+static void __remove_child_undo(const char *local_id)
+{
+    __lock();
+    struct esp_rmaker_bridge_child *c = __find_by_local_id_locked(local_id);
+    if (c && c->state == RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE) {
+        c->state = RMNG_BRIDGE_CHILD_STATE_READY;
+    }
+    __unlock();
+}
+
+/* Frees the slot on the work queue, where child replies and READY promotions also run */
+static void __remove_child_task(void *arg)
+{
+    char *local_id = arg;
+    __lock();
+    struct esp_rmaker_bridge_child *c = __initialized ? __find_by_local_id_locked(local_id) : NULL;
+    bool pending = c && c->state == RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE;
+    __unlock();
+    if (pending) {
+        esp_rmaker_error_t err = esp_rmaker_should_do_work() ? bridge_to_cloud_publish_remove_child(c) : ESP_RMAKER_INVALID_STATE;
+        if (err != ESP_RMAKER_OK) {
+            OSAL_LOGE(TAG, "remove_child: removeChild publish failed: %d", err);
+            __remove_child_undo(local_id);
+            bridge_handle_ack_failure_remove_by_local_id(local_id, "publish failed");
+        }
+    }
+    free(local_id);
+}
+
 esp_rmaker_error_t esp_rmaker_bridge_remove_child(esp_rmaker_bridge_child_handle_t child)
 {
     if (!__initialized) {
@@ -1001,10 +1166,21 @@ esp_rmaker_error_t esp_rmaker_bridge_remove_child(esp_rmaker_bridge_child_handle
         __unlock();
         return ESP_RMAKER_INVALID_STATE;
     }
-    child->state = RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE;
+    char *local_id = child->bridge_local_id ? OSAL_STRDUP_EXTRAM(child->bridge_local_id) : NULL;
+    if (local_id) {
+        child->state = RMNG_BRIDGE_CHILD_STATE_PENDING_REMOVE;
+    }
     __unlock();
+    if (!local_id) {
+        return ESP_RMAKER_NO_MEM;
+    }
 
-    return bridge_to_cloud_publish_remove_child(child);
+    if (esp_rmaker_work_queue_add_task(__remove_child_task, local_id) != ESP_RMAKER_OK) {
+        __remove_child_undo(local_id);
+        free(local_id);
+        return ESP_RMAKER_FAIL;
+    }
+    return ESP_RMAKER_OK;
 }
 
 esp_rmaker_error_t esp_rmaker_bridge_child_mark_online(esp_rmaker_bridge_child_handle_t child, bool online)

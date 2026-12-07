@@ -15,6 +15,7 @@
 /* Standard includes */
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 
 #include "sdkconfig.h"
@@ -102,6 +103,17 @@ extern const esp_rmaker_topic_ctx_t esp_rmaker_topic_ctx_self;
  * NUL-terminates ``buf``. Returns bytes written (excluding NUL).
  */
 int esp_rmaker_topic_ctx_resolve_thing_name(const esp_rmaker_topic_ctx_t *ctx, char *buf, size_t buf_size);
+
+/**
+ * @brief True if topics built from the group of ``ctx`` are safe to publish.
+ * @note Self waits for the getGroupInfo reply of the current connection; a child is always usable.
+ */
+bool esp_rmaker_topic_ctx_group_usable(const esp_rmaker_topic_ctx_t *ctx);
+
+/**
+ * @brief Record the connection generation on which the cloud confirmed the self group; 0 closes the gate.
+ */
+void esp_rmaker_topic_ctx_self_group_confirmed(uint32_t gen);
 
 /* MQTT topic function types ******************************************************/
 

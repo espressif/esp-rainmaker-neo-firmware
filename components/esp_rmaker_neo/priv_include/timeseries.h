@@ -53,6 +53,11 @@ esp_rmaker_error_t timeseries_deinit(void);
 esp_rmaker_error_t timeseries_stop(void);
 
 /**
+ * @brief Restart publishing of the queued timeseries data, for example after a group is confirmed.
+ */
+void timeseries_kick(void);
+
+/**
  * @brief Push timeseries data from an update ID and value to the queue.
  * @param[in] topic_ctx Topic ctx identifying the Thing whose ts shadow
  *                      the entry targets. Pass ``NULL`` for self.

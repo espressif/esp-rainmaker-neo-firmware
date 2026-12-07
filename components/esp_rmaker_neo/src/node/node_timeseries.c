@@ -414,15 +414,21 @@ static void __timeseries_publish_task(void *unused)
         return;
     }
 
+    /* The entry's own topic ctx selects self or a bridge child */
+    char topic[MQTT_TOPIC_BUFFER_SIZE];
+    int topic_len = esp_rmaker_mqtt_topic_timeseries_report(data.topic_ctx, topic, sizeof(topic));
+    bool topic_ok = topic_len >= 0 && (size_t)topic_len < sizeof(topic);
+
+    /* Keep the entry queued; timeseries_kick() restarts the publish */
+    if (topic_ok && !esp_rmaker_topic_ctx_group_usable(data.topic_ctx)) {
+        OSAL_LOGD(TAG, "Group info not confirmed yet; holding timeseries data");
+        return;
+    }
+
     esp_rmaker_error_t err = ESP_RMAKER_OK;
     char *json = NULL;
     do {
-        // Publish JSON payload to MQTT broker. Topic resolved via the
-        // entry's own topic ctx - same builder for self and bridge
-        // children. Drop the entry if the topic can't be built.
-        char topic[MQTT_TOPIC_BUFFER_SIZE];
-        int topic_len = esp_rmaker_mqtt_topic_timeseries_report(data.topic_ctx, topic, sizeof(topic));
-        if (topic_len < 0 || (size_t)topic_len >= sizeof(topic)) {
+        if (!topic_ok) {
             OSAL_LOGW(TAG, "Failed to build timeseries MQTT topic; dropping entry");
             err = ESP_RMAKER_OK; /* drop, don't retry */
             break;
@@ -491,11 +497,19 @@ static void __timeseries_publish_task(void *unused)
         }
 
         /* Schedule the next publish task */
-        esp_rmaker_backoff_reset(&__timeseries_publish_retry_context, __TIMESERIES_PUBLISH_INITIAL_DELAY_MS);
-        esp_rmaker_backoff_fire(&__timeseries_publish_retry_context, __timeseries_publish_scheduler_task, NULL);
+        timeseries_kick();
     }
 }
 /* Public function definitions *******************************************************/
+
+void timeseries_kick(void)
+{
+    if (__timeseries_queue == NULL || !esp_rmaker_should_do_work()) {
+        return;
+    }
+    esp_rmaker_backoff_reset(&__timeseries_publish_retry_context, __TIMESERIES_PUBLISH_INITIAL_DELAY_MS);
+    esp_rmaker_backoff_fire(&__timeseries_publish_retry_context, __timeseries_publish_scheduler_task, NULL);
+}
 
 esp_rmaker_error_t timeseries_init(void)
 {
@@ -613,5 +627,9 @@ esp_rmaker_error_t timeseries_push_data_new(const esp_rmaker_topic_ctx_t *topic_
         return err;
     }
 
-    return esp_rmaker_backoff_fire(&__timeseries_publish_retry_context, __timeseries_publish_scheduler_task, NULL);
+    /* The entry is queued, so a failed schedule only delays it to the next push or kick */
+    if (esp_rmaker_backoff_fire(&__timeseries_publish_retry_context, __timeseries_publish_scheduler_task, NULL) != ESP_RMAKER_OK) {
+        OSAL_LOGW(TAG, "Failed to schedule the timeseries publish");
+    }
+    return ESP_RMAKER_OK;
 }

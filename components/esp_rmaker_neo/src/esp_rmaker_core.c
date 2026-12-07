@@ -135,6 +135,11 @@ static const char *TAG = "rmng_core";
 #define RMAKER_CORE_CLOUD_SETUP_BASE_DELAY_MS 1000
 
 /**
+ * @brief First reply timeout after a full cloud setup send.
+ */
+#define RMAKER_CORE_CLOUD_SETUP_REPLY_TIMEOUT_MS 5000
+
+/**
  * @brief Base delay for the node configuration reporting task.
  */
 #define RMAKER_CORE_NODE_CONFIG_REPORT_BASE_DELAY_MS 1000
@@ -189,6 +194,27 @@ static esp_rmaker_priv_data_t priv_data = {0};
  * @brief Whether the device has disconnected before.
  */
 static bool has_disconnected_before = false;
+
+/* Every cloud info event that cloud setup asks for */
+#define RMAKER_CORE_CLOUD_INFO_EVENTS ((uint16_t)((1 << RMAKER_CLOUD_EVENT_FLAG_POS_getGroupInfo) | \
+    (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getAlexaEn) | (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getGVAEn) | \
+    (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getSTEn) | (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getSchedVer) | \
+    (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getTriggerVer) | (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getTimeSync)))
+
+/* Cloud info events of the last setup attempt that have no usable reply yet */
+static uint16_t s_cloud_info_missing = 0;
+
+/* Connection generation of s_cloud_info_missing */
+static uint32_t s_cloud_info_gen = 0;
+
+/* Set on each (re)connect, so that the next setup run sends every event again */
+static bool s_cloud_info_full = true;
+
+/* Connection generation on which cloud setup last kicked the node-config drain */
+static uint32_t s_node_config_kick_gen = 0;
+
+/* MQTT connection generation; starts at 1 so that a confirmed generation of 0 never matches */
+static uint32_t s_connection_gen = 1;
 
 /* Static function declarations ***************************************************/
 
@@ -280,7 +306,7 @@ static void esp_rmaker_on_reconnect_task(void *unused);
  * @return ESP_RMAKER_OK on success.
  * @return ESP_RMAKER_FAIL on failure.
  */
-static esp_rmaker_error_t esp_rmaker_get_cloud_info(void);
+static esp_rmaker_error_t esp_rmaker_get_cloud_info(uint16_t events);
 
 /**
  * @brief Called when the cloud setup task fails.
@@ -288,6 +314,11 @@ static esp_rmaker_error_t esp_rmaker_get_cloud_info(void);
  * - Reschedules the cloud setup task with the backoff context.
  */
 static void esp_rmaker_cloud_setup_on_failure(void);
+
+/**
+ * @brief Work queue task for a failed cloud setup PUBACK.
+ */
+static void esp_rmaker_cloud_setup_publish_failed_task(void *unused);
 
 /**
  * @brief Work function to setup cloud.
@@ -361,8 +392,10 @@ static void __esp_rmaker_mqtt_connection_handler(void *event_handler_arg, osal_e
         /* A disconnect implies mass unsubscription from all topics. */
         esp_rmaker_core_unsubscribed_from_cloud();
         esp_rmaker_core_unsubscribed_from_params();
+        esp_rmaker_core_next_connection_gen();
 
         esp_rmaker_event_flags_clear_online();
+        esp_rmaker_event_flags_clear_group_info_received();
 
 #ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
         /* Drop inflight markers in the node-config pending list: acks
@@ -392,11 +425,10 @@ static void __esp_rmaker_mqtt_cloud_on_complete_event_handler(void *event_handle
     case MQTT_CHANNEL_MAIN_CLOUD_MANAGER:
         switch ((mqtt_channel_sub_cloud_manager_t) channel.sub) {
         case MQTT_CHANNEL_SUB_CLOUD_MANAGER_CLOUD_SETUP:
-            if (status != OSAL_ERR_OK) {
-                esp_rmaker_cloud_setup_on_failure();
-                retry_manager_resume_context(&priv_data.retry_contexts.cloud_setup);
-            } else {
-                retry_manager_stop_context(&priv_data.retry_contexts.cloud_setup);
+            /* The reply timeout armed on send does the retry; the replies stop it */
+            if (status != OSAL_ERR_OK &&
+                    esp_rmaker_work_queue_add_task(esp_rmaker_cloud_setup_publish_failed_task, NULL) != ESP_RMAKER_OK) {
+                OSAL_LOGW(TAG, "Failed to queue the cloud setup failure task");
             }
             break;
         case MQTT_CHANNEL_SUB_CLOUD_MANAGER_REPORT_NODE_CONFIG:
@@ -934,6 +966,7 @@ static void esp_rmaker_on_first_mqtt_connection(void)
      * - MQTT parameters subscription is handled in the group info callback
      */
     OSAL_LOGD(TAG, "Setting up cloud...");
+    __atomic_store_n(&s_cloud_info_full, true, __ATOMIC_RELEASE);
     retry_manager_execute_context(&priv_data.retry_contexts.cloud_setup);
 
     /* Node-config drain is kicked from inside cloud_setup_work_fn's
@@ -1261,6 +1294,7 @@ stop_task_fail:
 static void esp_rmaker_on_reconnect_task(void *unused)
 {
     /* Attempt to get cloud information using a retry manager */
+    __atomic_store_n(&s_cloud_info_full, true, __ATOMIC_RELEASE);
     retry_manager_execute_context(&priv_data.retry_contexts.cloud_setup);
 #if CONFIG_ESP_RMAKER_NEO_HOST_CTRL
     /* Attempt to subscribe to the indexed shadow (for use with remote control) */
@@ -1268,49 +1302,74 @@ static void esp_rmaker_on_reconnect_task(void *unused)
 #endif /* CONFIG_ESP_RMAKER_NEO_HOST_CTRL */
 }
 
-static esp_rmaker_error_t esp_rmaker_get_cloud_info(void)
+static esp_rmaker_error_t esp_rmaker_get_cloud_info(uint16_t events_to_get)
 {
     esp_rmaker_cloud_event_t events[8];
     esp_rmaker_cloud_event_t *p_event = events;
-    esp_rmaker_error_t err = esp_rmaker_cloud_event_getGroupInfo(p_event++);
-    if (err != ESP_RMAKER_OK) {
-        OSAL_LOGE(TAG, "Failed to add getGroupInfo event");
-        goto get_cloud_info_fail;
+    uint16_t requested = 0;
+    esp_rmaker_error_t err = ESP_RMAKER_OK;
+    if (events_to_get & (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getGroupInfo)) {
+        err = esp_rmaker_cloud_event_getGroupInfo(p_event++);
+        if (err != ESP_RMAKER_OK) {
+            OSAL_LOGE(TAG, "Failed to add getGroupInfo event");
+            goto get_cloud_info_fail;
+        }
+        requested |= 1 << RMAKER_CLOUD_EVENT_FLAG_POS_getGroupInfo;
     }
-    err = esp_rmaker_cloud_event_getAlexaEn(p_event++);
-    if (err != ESP_RMAKER_OK) {
-        OSAL_LOGE(TAG, "Failed to add getAlexaEn event");
-        goto get_cloud_info_fail;
+    if (events_to_get & (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getAlexaEn)) {
+        err = esp_rmaker_cloud_event_getAlexaEn(p_event++);
+        if (err != ESP_RMAKER_OK) {
+            OSAL_LOGE(TAG, "Failed to add getAlexaEn event");
+            goto get_cloud_info_fail;
+        }
+        requested |= 1 << RMAKER_CLOUD_EVENT_FLAG_POS_getAlexaEn;
     }
-    err = esp_rmaker_cloud_event_getGVAEn(p_event++);
-    if (err != ESP_RMAKER_OK) {
-        OSAL_LOGE(TAG, "Failed to add getGVAEn event");
-        goto get_cloud_info_fail;
+    if (events_to_get & (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getGVAEn)) {
+        err = esp_rmaker_cloud_event_getGVAEn(p_event++);
+        if (err != ESP_RMAKER_OK) {
+            OSAL_LOGE(TAG, "Failed to add getGVAEn event");
+            goto get_cloud_info_fail;
+        }
+        requested |= 1 << RMAKER_CLOUD_EVENT_FLAG_POS_getGVAEn;
     }
-    err = esp_rmaker_cloud_event_getSTEn(p_event++);
-    if (err != ESP_RMAKER_OK) {
-        OSAL_LOGE(TAG, "Failed to add getSTEn event");
-        goto get_cloud_info_fail;
+    if (events_to_get & (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getSTEn)) {
+        err = esp_rmaker_cloud_event_getSTEn(p_event++);
+        if (err != ESP_RMAKER_OK) {
+            OSAL_LOGE(TAG, "Failed to add getSTEn event");
+            goto get_cloud_info_fail;
+        }
+        requested |= 1 << RMAKER_CLOUD_EVENT_FLAG_POS_getSTEn;
     }
-    err = esp_rmaker_cloud_event_getSchedVer(p_event++);
-    if (err != ESP_RMAKER_OK) {
-        OSAL_LOGE(TAG, "Failed to add getSchedVer event");
-        goto get_cloud_info_fail;
+    if (events_to_get & (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getSchedVer)) {
+        err = esp_rmaker_cloud_event_getSchedVer(p_event++);
+        if (err != ESP_RMAKER_OK) {
+            OSAL_LOGE(TAG, "Failed to add getSchedVer event");
+            goto get_cloud_info_fail;
+        }
+        requested |= 1 << RMAKER_CLOUD_EVENT_FLAG_POS_getSchedVer;
     }
-    err = esp_rmaker_cloud_event_getTriggerVer(p_event++);
-    if (err != ESP_RMAKER_OK) {
-        OSAL_LOGE(TAG, "Failed to add getTriggerVer event");
-        goto get_cloud_info_fail;
+    if (events_to_get & (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getTriggerVer)) {
+        err = esp_rmaker_cloud_event_getTriggerVer(p_event++);
+        if (err != ESP_RMAKER_OK) {
+            OSAL_LOGE(TAG, "Failed to add getTriggerVer event");
+            goto get_cloud_info_fail;
+        }
+        requested |= 1 << RMAKER_CLOUD_EVENT_FLAG_POS_getTriggerVer;
     }
     /* Request server time only when the clock is not yet valid (at populate
      * time). Once synced, SNTP is authoritative and the round-trip is
      * skipped. Requested in both time-sync flows. */
-    if (!osal_timesync_is_synced()) {
+    if ((events_to_get & (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getTimeSync)) && !osal_timesync_is_synced()) {
         err = esp_rmaker_cloud_event_getTimeSync(p_event++);
         if (err != ESP_RMAKER_OK) {
             OSAL_LOGE(TAG, "Failed to add getTimeSync event");
             goto get_cloud_info_fail;
         }
+        requested |= 1 << RMAKER_CLOUD_EVENT_FLAG_POS_getTimeSync;
+    }
+    if (requested == 0) {
+        s_cloud_info_missing = 0;
+        return ESP_RMAKER_OK;
     }
 #if CONFIG_ESP_RMAKER_NEO_SERVER_CONFIG
     /* Only until it has been received: the values are cached for the life of the SDK. */
@@ -1327,33 +1386,53 @@ static esp_rmaker_error_t esp_rmaker_get_cloud_info(void)
         OSAL_LOGE(TAG, "Failed to send cloud events");
         goto get_cloud_info_fail;
     }
+    s_cloud_info_missing = requested;
     return ESP_RMAKER_OK;
 get_cloud_info_fail:
     return err;
 }
 
+static void esp_rmaker_cloud_setup_publish_failed_task(void *unused)
+{
+    /* Replies that already arrived for every event make the failed PUBACK irrelevant */
+    if (s_cloud_info_missing != 0) {
+        esp_rmaker_cloud_setup_on_failure();
+    }
+}
+
 static void esp_rmaker_cloud_setup_on_failure(void)
 {
-    OSAL_LOGW(TAG, "Cloud setup failed. Setting cloud information to defaults and clearing any flags that were set");
-    /* Set the cloud information to defaults and clear any flags that were set */
-    esp_rmaker_cloud_events_tracker_t tracker = {0};
-    esp_rmaker_cloud_event_response_getGroupInfo(&tracker, "", NULL, 0);
-    esp_rmaker_event_flags_clear_group_info_received();
-    esp_rmaker_cloud_event_response_getAlexaEn(&tracker, false);
-    esp_rmaker_event_flags_clear_alexa_enabled_received();
-    esp_rmaker_cloud_event_response_getGVAEn(&tracker, false);
-    esp_rmaker_event_flags_clear_gva_enabled_received();
-    esp_rmaker_cloud_event_response_getSTEn(&tracker, false);
-    esp_rmaker_event_flags_clear_st_enabled_received();
-    esp_rmaker_cloud_event_response_getSchedVer(&tracker, -1);
-    esp_rmaker_event_flags_clear_sched_version_received();
-    esp_rmaker_cloud_event_response_getTriggerVer(&tracker, -1);
-    esp_rmaker_event_flags_clear_trigger_version_received();
+    OSAL_LOGW(TAG, "Cloud setup failed. Clearing received flags");
+    /* Keep the stored cloud information and the flags of events with a reply on this connection */
+    uint16_t missing = s_cloud_info_gen == esp_rmaker_core_connection_gen() ? s_cloud_info_missing : RMAKER_CORE_CLOUD_INFO_EVENTS;
+    if (missing & (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getGroupInfo)) {
+        esp_rmaker_event_flags_clear_group_info_received();
+    }
+    if (missing & (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getAlexaEn)) {
+        esp_rmaker_event_flags_clear_alexa_enabled_received();
+    }
+    if (missing & (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getGVAEn)) {
+        esp_rmaker_event_flags_clear_gva_enabled_received();
+    }
+    if (missing & (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getSTEn)) {
+        esp_rmaker_event_flags_clear_st_enabled_received();
+    }
+    if (missing & (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getSchedVer)) {
+        esp_rmaker_event_flags_clear_sched_version_received();
+    }
+    if (missing & (1 << RMAKER_CLOUD_EVENT_FLAG_POS_getTriggerVer)) {
+        esp_rmaker_event_flags_clear_trigger_version_received();
+    }
 }
 
 static esp_rmaker_error_t esp_rmaker_cloud_setup_work_fn(void *unused)
 {
     esp_rmaker_error_t err;
+
+    /* A run queued before esp_rmaker_stop() must not send or arm the retry */
+    if (!esp_rmaker_should_do_work()) {
+        return ESP_RMAKER_OK;
+    }
 
     if (!esp_rmaker_core_is_subscribed_to_cloud()) {
         err = esp_rmaker_cloud_manager_start_listening(RMAKER_NETWORK_SUBSCRIPTION_TIMEOUT_MS_CRITICAL);
@@ -1363,17 +1442,39 @@ static esp_rmaker_error_t esp_rmaker_cloud_setup_work_fn(void *unused)
         }
     }
 
-    err = esp_rmaker_get_cloud_info();
+    uint32_t gen = esp_rmaker_core_connection_gen();
+    bool full = __atomic_load_n(&s_cloud_info_full, __ATOMIC_ACQUIRE) || s_cloud_info_gen != gen;
+    if (full) {
+        /* Each full request starts a new version/details handshake */
+        esp_rmaker_cloud_events_reset_version_progress(&esp_rmaker_topic_ctx_self);
+    } else if (s_cloud_info_missing == 0) {
+        return ESP_RMAKER_OK;
+    }
+    /* A resend asks only for the events with no usable reply */
+    err = esp_rmaker_get_cloud_info(full ? RMAKER_CORE_CLOUD_INFO_EVENTS : s_cloud_info_missing);
     if (err != ESP_RMAKER_OK) {
         OSAL_LOGE(TAG, "Failed to get cloud information");
         goto esp_rmaker_cloud_setup_work_fn_end;
+    }
+    s_cloud_info_gen = gen;
+    if (full) {
+        __atomic_store_n(&s_cloud_info_full, false, __ATOMIC_RELEASE);
+        esp_rmaker_backoff_reset(&priv_data.retry_contexts.cloud_setup.backoff.ctx, RMAKER_CORE_CLOUD_SETUP_REPLY_TIMEOUT_MS);
+    }
+    /* Send again until every event has a usable reply; esp_rmaker_core_cloud_info_replied() stops it */
+    if (s_cloud_info_missing != 0) {
+        retry_manager_resume_context(&priv_data.retry_contexts.cloud_setup);
     }
 
     /* Cloud is now listening + cloud-info has been fetched. Kick the
      * node-config drain here, after the cloud is genuinely ready -
      * firing earlier (from on_first_mqtt_connection) races subscribe
      * ack and the first drain rejects with "cloud manager not listening". */
-    esp_rmaker_core_kick_node_config_retry();
+    /* Once per connection, so that a reply-timeout resend does not restart the drain */
+    if (s_node_config_kick_gen != gen) {
+        s_node_config_kick_gen = gen;
+        esp_rmaker_core_kick_node_config_retry();
+    }
 
 esp_rmaker_cloud_setup_work_fn_end:
     return err;
@@ -1700,6 +1801,7 @@ void esp_rmaker_node_for_each(esp_rmaker_node_visitor_t visitor, void *priv)
 #endif
 }
 
+
 bool esp_rmaker_node_is_in_subgroup(const esp_rmaker_node_t *node, const char *subgroup)
 {
     if (!node || !subgroup || subgroup[0] == '\0') {
@@ -1888,6 +1990,27 @@ bool esp_rmaker_core_is_subscribed_to_cloud(void)
     return priv_data.sub_flags & ESP_RMAKER_SUB_CLOUD;
 }
 
+void esp_rmaker_core_cloud_info_replied(uint16_t events)
+{
+    if (s_cloud_info_missing == 0) {
+        return;
+    }
+    s_cloud_info_missing &= (uint16_t)~events;
+    if (s_cloud_info_missing == 0) {
+        retry_manager_stop_context(&priv_data.retry_contexts.cloud_setup);
+    }
+}
+
+uint32_t esp_rmaker_core_connection_gen(void)
+{
+    return __atomic_load_n(&s_connection_gen, __ATOMIC_ACQUIRE);
+}
+
+void esp_rmaker_core_next_connection_gen(void)
+{
+    __atomic_add_fetch(&s_connection_gen, 1, __ATOMIC_ACQ_REL);
+}
+
 /* --- Signing challenges --- */
 
 esp_rmaker_error_t esp_rmaker_core_sign_challenge(const uint8_t *challenge, size_t challenge_len, uint8_t **signature, size_t *signature_len)
@@ -1908,4 +2031,16 @@ esp_rmaker_error_t esp_rmaker_core_sign_challenge(const uint8_t *challenge, size
     err = esp_rmaker_crypto_sign_data(private_key.credential, private_key.len, challenge, challenge_len, signature, signature_len);
     esp_rmaker_credentials_free_credential(&private_key);
     return err;
+}
+
+/* Test functions *****************************************************************/
+
+esp_rmaker_error_t esp_rmaker_core_test_run_cloud_setup(void)
+{
+    return esp_rmaker_cloud_setup_work_fn(NULL);
+}
+
+uint16_t esp_rmaker_core_test_cloud_info_missing(void)
+{
+    return s_cloud_info_missing;
 }

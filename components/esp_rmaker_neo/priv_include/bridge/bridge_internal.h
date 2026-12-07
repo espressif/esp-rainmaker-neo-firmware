@@ -83,6 +83,7 @@ struct esp_rmaker_bridge_child {
     esp_rmaker_bridge_child_state_t state;
     bool devices_committed;                                /**< Set by commit_devices; gates outbound cloud-info bundle. RAM-only. */
     bool group_setup_done;                                 /**< Session-fresh bit: full state report scheduled at least once on this child this boot. RAM-only; default false. */
+    uint16_t cloud_info_missing;                           /**< RMAKER_CLOUD_EVENT_FLAG_POS_* bits of the last cloud-info bundle with no usable reply. RAM-only. */
     esp_rmaker_bridge_version_progress_t sched_progress;   /**< schedule version handshake state */
     esp_rmaker_bridge_version_progress_t trigger_progress; /**< trigger version handshake state */
 };
@@ -185,6 +186,11 @@ esp_rmaker_bridge_child_handle_t bridge_internal_find_by_thing_name(
  */
 esp_rmaker_bridge_child_handle_t bridge_internal_find_by_local_id(
     const char *bridge_local_id);
+
+/**
+ * @brief True if a child with this identifier waits for its queued remove.
+ */
+bool bridge_internal_remove_pending_by_local_id(const char *bridge_local_id);
 
 /**
  * @brief Look up a child by its derived NVS key (14-char hex of
@@ -343,6 +349,16 @@ bool bridge_internal_child_group_setup_done(esp_rmaker_bridge_child_handle_t chi
 void bridge_internal_child_set_group_setup_done(esp_rmaker_bridge_child_handle_t child, bool done);
 
 /**
+ * @brief Clear the cloud-info events of a child that got a usable reply on the current connection.
+ */
+void bridge_internal_child_cloud_info_replied(esp_rmaker_bridge_child_handle_t child, uint16_t events);
+
+/**
+ * @brief RMAKER_CLOUD_EVENT_FLAG_POS_* bits of the last cloud-info bundle with no usable reply.
+ */
+uint16_t bridge_internal_child_cloud_info_missing(esp_rmaker_bridge_child_handle_t child);
+
+/**
  * @brief Whether the child's devices have been committed (commit_devices called).
  * Used to defer the child's first full state report until the consumer has finished
  * building the node (e.g. a bridge-side capability table), so the report does not
@@ -434,6 +450,16 @@ esp_rmaker_bridge_child_handle_t bridge_internal_test_seed_child(
  * @return ESP_RMAKER_INVALID_STATE if the bridge is still initialized.
  */
 esp_rmaker_error_t bridge_internal_test_free_pool(void);
+
+/**
+ * @brief Run the child cloud-info retry once, as its timer does.
+ */
+esp_rmaker_error_t bridge_internal_test_run_cloud_info_retry(void);
+
+/**
+ * @brief Run the queued remove of a PENDING_REMOVE child, as the work queue does.
+ */
+void bridge_internal_test_run_remove_child(const char *bridge_local_id);
 
 /* Pure helpers (exposed for unit testing) ***********************************/
 
