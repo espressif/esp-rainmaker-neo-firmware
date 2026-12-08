@@ -40,6 +40,7 @@ set(TEST_ESP_RMAKER_NEO_SRCS
     "tests_src/services/test_automation.c"
     "tests_src/services/test_time_timestamp.c"
     "tests_src/services/test_timezone_service.c"
+    "tests_src/services/test_system_service.c"
     # Test suite
     "test_all.c"
 )

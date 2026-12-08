@@ -751,6 +751,11 @@ esp_rmaker_error_t esp_rmaker_system_ctrl_register_network_reset_fn(esp_rmaker_s
     return ESP_RMAKER_OK;
 }
 
+esp_rmaker_system_ctrl_network_reset_fn_t esp_rmaker_system_ctrl_get_network_reset_fn(void)
+{
+    return g_network_reset_fn;
+}
+
 esp_rmaker_error_t esp_rmaker_system_ctrl_factory_reset_participant_register(const esp_rmaker_system_ctrl_factory_reset_participant_t *participant)
 {
     if (participant == NULL || participant->wipe == NULL) {

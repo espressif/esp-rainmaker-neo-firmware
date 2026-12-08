@@ -24,6 +24,7 @@
 
 /* System control */
 #include "esp_rmaker_system_ctrl.h"
+#include "system_ctrl_internal.h"
 
 /* Value helpers */
 #include "esp_rmaker_val.h"
@@ -53,6 +54,11 @@ static esp_rmaker_device_t *__system_service = NULL;
  * @brief Heap copy of the system service configuration (owned here)
  */
 static esp_rmaker_system_serv_config_t *__system_config = NULL;
+
+/**
+ * @brief Network reset function that this service registered as the default, or NULL
+ */
+static esp_rmaker_system_ctrl_network_reset_fn_t __registered_network_reset_fn = NULL;
 
 /* Private function declarations *******************************************************/
 
@@ -175,6 +181,12 @@ esp_rmaker_error_t esp_rmaker_system_service_add_to_node(const esp_rmaker_system
         return err;
     }
 
+    /* Let the console and other NULL-fn callers reset the network when the app registers no default. */
+    if (config->network_reset_fn && esp_rmaker_system_ctrl_get_network_reset_fn() == NULL) {
+        esp_rmaker_system_ctrl_register_network_reset_fn(config->network_reset_fn);
+        __registered_network_reset_fn = config->network_reset_fn;
+    }
+
     return ESP_RMAKER_OK;
 }
 
@@ -193,6 +205,12 @@ esp_rmaker_error_t esp_rmaker_system_service_remove_from_node(void)
     if (__system_config) {
         free(__system_config);
         __system_config = NULL;
+    }
+    if (__registered_network_reset_fn) {
+        if (esp_rmaker_system_ctrl_get_network_reset_fn() == __registered_network_reset_fn) {
+            esp_rmaker_system_ctrl_register_network_reset_fn(NULL);
+        }
+        __registered_network_reset_fn = NULL;
     }
     return ESP_RMAKER_OK;
 }

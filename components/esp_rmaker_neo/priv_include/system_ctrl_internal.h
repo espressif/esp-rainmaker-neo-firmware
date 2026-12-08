@@ -54,6 +54,13 @@ esp_rmaker_error_t esp_rmaker_system_ctrl_factory_reset_with_wipe(esp_rmaker_sys
  */
 esp_rmaker_error_t esp_rmaker_system_ctrl_clear_data_namespaces(void);
 
+/**
+ * @brief Get the network reset function set by esp_rmaker_system_ctrl_register_network_reset_fn().
+ *
+ * @return The registered function, or NULL if none is registered.
+ */
+esp_rmaker_system_ctrl_network_reset_fn_t esp_rmaker_system_ctrl_get_network_reset_fn(void);
+
 #ifdef __cplusplus
 }
 #endif
