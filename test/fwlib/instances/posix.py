@@ -1374,13 +1374,47 @@ class FirmwareInstancePosix(FirmwareInstance):
             self._start_logging_thread(log_stream=self._log_stream)
 
 
+class PosixNodeHostCtrl(NodeHostCtrl):
+    """
+    A NodeHostCtrl that pushes the local control HTTP port to the device-sim.
+    """
+
+    def __init__(self, *args, local_ctrl_http_port: int, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.local_ctrl_http_port = local_ctrl_http_port
+        self._push_local_ctrl_http_port()
+
+    def _push_local_ctrl_http_port(self) -> None:
+        if not self.set_local_ctrl_http_port(self.local_ctrl_http_port):
+            print(
+                f"WARN: Failed to set local control HTTP port {self.local_ctrl_http_port} "
+                "on POSIX device-sim via host_ctrl"
+            )
+
+    # Each reset deinits the node, which stops local control and clears the port on the sim.
+    # Push it after the reset only: a push while local control runs would disable it.
+    def reset(self, *args, **kwargs) -> bool:
+        ok = super().reset(*args, **kwargs)
+        if ok:
+            self._push_local_ctrl_http_port()
+        return ok
+
+    def reset_keep_nvs(self, *args, **kwargs) -> bool:
+        ok = super().reset_keep_nvs(*args, **kwargs)
+        if ok:
+            self._push_local_ctrl_http_port()
+        return ok
+
+
 class FirmwareInstancePosixHostCtrl(FirmwareInstancePosix, FirmwareInstanceHostCtrl):
     """
     A class that represents a POSIX firmware instance with a host_ctrl.
     """
 
-    _LOCAL_CTRL_HTTP_PORT_MIN = 49153
-    _LOCAL_CTRL_HTTP_PORT_MAX = 65535
+    # Below the default ephemeral range of Linux (32768) and macOS (49152): the kernel never
+    # gives these ports to an outgoing connection or a bind to port 0.
+    _LOCAL_CTRL_HTTP_PORT_MIN = 20000
+    _LOCAL_CTRL_HTTP_PORT_MAX = 32767
     _posix_lc_next_port = _LOCAL_CTRL_HTTP_PORT_MIN
     _posix_lc_claimed = set()
     _posix_lc_lock = Lock()
@@ -1388,27 +1422,25 @@ class FirmwareInstancePosixHostCtrl(FirmwareInstancePosix, FirmwareInstanceHostC
     @classmethod
     def _claim_posix_local_ctrl_http_port(cls) -> int:
         """
-        Pick a port not claimed by other test instances and bindable on loopback (probe bind, then release).
+        Pick a port that no other instance claimed and that is free now.
         """
-        span = cls._LOCAL_CTRL_HTTP_PORT_MAX - cls._LOCAL_CTRL_HTTP_PORT_MIN + 1
+        low, high = cls._LOCAL_CTRL_HTTP_PORT_MIN, cls._LOCAL_CTRL_HTTP_PORT_MAX
         with cls._posix_lc_lock:
-            for _ in range(span):
+            for _ in range(high - low + 1):
                 port = cls._posix_lc_next_port
-                cls._posix_lc_next_port += 1
-                if cls._posix_lc_next_port > cls._LOCAL_CTRL_HTTP_PORT_MAX:
-                    cls._posix_lc_next_port = cls._LOCAL_CTRL_HTTP_PORT_MIN
+                cls._posix_lc_next_port = port + 1 if port < high else low
                 if port in cls._posix_lc_claimed:
                     continue
+                # Probe the address that CivetWeb binds.
                 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
                     try:
-                        sock.bind(("127.0.0.1", port))
+                        sock.bind(("0.0.0.0", port))
                     except OSError:
                         continue
                 cls._posix_lc_claimed.add(port)
                 return port
         raise RuntimeError(
-            f"No free TCP port in [{cls._LOCAL_CTRL_HTTP_PORT_MIN}, {cls._LOCAL_CTRL_HTTP_PORT_MAX}] "
-            "for POSIX local-control HTTP (test allocation)"
+            f"No free TCP port in [{low}, {high}] for POSIX local-control HTTP (test allocation)"
         )
 
     def _release_posix_local_ctrl_http_port_claim(self) -> None:
@@ -1466,18 +1498,19 @@ class FirmwareInstancePosixHostCtrl(FirmwareInstancePosix, FirmwareInstanceHostC
             self._release_posix_local_ctrl_http_port_claim()
             raise
 
-    def get_host_ctrl(self) -> NodeHostCtrl:
+    def _create_host_ctrl(self, public_key_pem: str) -> NodeHostCtrl:
         """
-        Return a NodeHostCtrl after pushing the per-instance local control HTTP port to the sim.
+        Build a NodeHostCtrl that keeps the per-instance local control HTTP port on the sim.
         """
-        host_ctrl = super().get_host_ctrl()
         port = getattr(self, "_posix_instance_local_ctrl_http_port", None)
-        if port is not None:
-            if not host_ctrl.set_local_ctrl_http_port(port):
-                print(
-                    f"WARN: Failed to set local control HTTP port {port} on POSIX device-sim via host_ctrl"
-                )
-        return host_ctrl
+        if port is None:
+            return super()._create_host_ctrl(public_key_pem)
+        return PosixNodeHostCtrl(
+            self.port_manager,
+            should_log=self.should_log,
+            public_key_pem=public_key_pem,
+            local_ctrl_http_port=port,
+        )
 
     def destroy(self) -> None:
         self._release_posix_local_ctrl_http_port_claim()

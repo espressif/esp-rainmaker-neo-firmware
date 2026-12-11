@@ -344,6 +344,12 @@ class FirmwareInstanceHostCtrl(FirmwareInstance):
             )
             .decode()
         )
+        return self._create_host_ctrl(public_key_pem)
+
+    def _create_host_ctrl(self, public_key_pem: str) -> NodeHostCtrl:
+        """
+        Build the NodeHostCtrl object. Subclasses override this to return their own type.
+        """
         return NodeHostCtrl(
             self.port_manager, should_log=self.should_log, public_key_pem=public_key_pem
         )
