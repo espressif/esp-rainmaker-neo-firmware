@@ -323,6 +323,14 @@ int test_rmaker_neo_all_tests_unity(void)
     RUN_TEST(test_schedules_serialize_omits_ts_for_repeating);
     RUN_TEST(test_schedules_replay_skips_one_shot_already_due);
     RUN_TEST(test_schedules_replay_keeps_one_shot_still_pending);
+    RUN_TEST(test_schedules_replay_skips_weekday_one_shot_already_due);
+    RUN_TEST(test_schedules_deferred_arm_drops_one_shot_that_came_due);
+    RUN_TEST(test_schedules_deferred_arm_drops_date_one_shot_that_came_due);
+    RUN_TEST(test_schedules_deferred_arm_keeps_one_shot_still_pending);
+    RUN_TEST(test_schedules_armed_one_shot_left_to_its_timer);
+    RUN_TEST(test_schedules_deferred_arm_persists_ts_of_cloud_one_shot);
+    RUN_TEST(test_schedules_rearm_unchanged_is_not_persisted);
+    RUN_TEST(test_schedules_serialize_keeps_ts_while_arm_deferred);
     RUN_TEST(test_schedules_arm_drops_year_bounded_repeating_after_expiry);
     RUN_TEST(test_schedules_arm_keeps_year_bounded_repeating_still_valid);
     RUN_TEST(test_schedules_fired_one_shot_removed_from_node_and_payload);
