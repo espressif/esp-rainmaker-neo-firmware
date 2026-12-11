@@ -1245,6 +1245,263 @@ void test_schedules_replay_keeps_one_shot_still_pending(void)
     schedule_test_node_teardown(node);
 }
 
+/* ==========================================================================
+ * Cold-boot (deferred arm) tests
+ *
+ * After a power loss the clock is invalid at replay, so the "already came due"
+ * check cannot run and the arm is deferred until time syncs. These put a
+ * schedule into that state by hand -- unarmed (``next_fire_ts`` 0), carrying
+ * its persisted ``due_ts`` -- since the test clock is always valid.
+ * ========================================================================== */
+
+/* "Once" at a weekday time: the shape from the field report. */
+#define SCHEDULE_TEST_DOW_ONCE \
+    "[{\"enabled\":true,\"id\":\"once\",\"triggers\":[{\"d\":0,\"m\":600}],\"action\":{\"x\":1}}]"
+
+static __schedule_priv_data_t *schedule_test_priv_at(const esp_rmaker_node_t *node, uint8_t i)
+{
+    esp_schedule_config_t cfg = {0};
+    TEST_ASSERT_TRUE_MESSAGE(i < schedule_test_sched(node)->count, "slot out of range");
+    TEST_ASSERT_EQUAL(ESP_OK, esp_schedule_get(schedule_test_sched(node)->handles[i], &cfg));
+    TEST_ASSERT_NOT_NULL(cfg.priv_data);
+    return (__schedule_priv_data_t *)cfg.priv_data;
+}
+
+/* Install a single-schedule payload and return its priv_data. Caller holds
+ * the node lock, outside its TEST_PROTECT block, so a failed assertion cannot
+ * leave the lock held for teardown. */
+static __schedule_priv_data_t *schedule_test_build_one(esp_rmaker_node_t *node, const char *json)
+{
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK,
+                      __build_schedule_details_for_node_locked(node, NULL, json, strlen(json)));
+    TEST_ASSERT_EQUAL(1, schedule_test_sched(node)->count);
+    return schedule_test_priv_at(node, 0);
+}
+
+/* A one-shot restored before time synced, whose instant passed while powered
+ * off, must be dropped by the deferred arm rather than re-armed for its next
+ * occurrence. */
+static void schedule_test_deferred_arm_drops(const char *json)
+{
+    esp_rmaker_node_t *node = schedule_test_node_setup();
+    volatile bool ready = false;
+    esp_rmaker_node_lock(node);
+    if (TEST_PROTECT()) {
+        __schedule_priv_data_t *priv = schedule_test_build_one(node, json);
+        TEST_ASSERT_TRUE(priv->one_shot);
+        priv->next_fire_ts = 0;
+        priv->due_ts = time(NULL) - 60;
+        ready = true;
+    }
+    esp_rmaker_node_unlock(node);
+
+    /* The visitor takes the node lock itself. */
+    if (ready && TEST_PROTECT()) {
+        TEST_ASSERT_EQUAL(ESP_RMAKER_OK, __reschedule_node_visitor(node, NULL));
+        TEST_ASSERT_EQUAL_MESSAGE(0, schedule_test_sched(node)->count,
+                                  "a one-shot that came due before it was armed must be dropped");
+    }
+    schedule_test_node_teardown(node);
+}
+
+void test_schedules_replay_skips_weekday_one_shot_already_due(void)
+{
+    /* The warm-boot counterpart of the field report: a weekday "once" whose
+     * persisted instant is behind us must not be re-armed for tomorrow. */
+    char json[256];
+    snprintf(json, sizeof(json),
+             "[{\"enabled\":true,\"id\":\"once\",\"triggers\":[{\"d\":0,\"m\":600,\"ts\":%lld}],"
+             "\"action\":{\"x\":1}}]", (long long)(time(NULL) - 60));
+
+    esp_rmaker_node_t *node = schedule_test_node_setup();
+    esp_rmaker_node_lock(node);
+    if (TEST_PROTECT()) {
+        TEST_ASSERT_EQUAL(ESP_RMAKER_OK,
+                          __build_schedule_details_for_node_locked(node, NULL, json, strlen(json)));
+        TEST_ASSERT_EQUAL_MESSAGE(0, schedule_test_sched(node)->count,
+                                  "a weekday one-shot already past its instant must not be restored");
+    }
+    esp_rmaker_node_unlock(node);
+    schedule_test_node_teardown(node);
+}
+
+void test_schedules_deferred_arm_drops_one_shot_that_came_due(void)
+{
+    /* RMNG-83, weekday shape (d:0): without the check esp_schedule re-arms it
+     * for the next day. */
+    schedule_test_deferred_arm_drops(SCHEDULE_TEST_DOW_ONCE);
+}
+
+void test_schedules_deferred_arm_drops_date_one_shot_that_came_due(void)
+{
+    /* RMNG-83, date shape (dd with mm:0): re-armed for the next month without
+     * the check. */
+    schedule_test_deferred_arm_drops(
+        "[{\"enabled\":true,\"id\":\"once_d\",\"triggers\":[{\"dd\":15,\"mm\":0,\"m\":600}],"
+        "\"action\":{\"x\":1}}]");
+}
+
+void test_schedules_deferred_arm_keeps_one_shot_still_pending(void)
+{
+    /* The converse: restored before time synced, but not yet due. It must be
+     * armed, and keep its persisted instant. */
+    esp_rmaker_node_t *node = schedule_test_node_setup();
+    volatile bool ready = false;
+    volatile time_t armed = 0;
+    esp_rmaker_node_lock(node);
+    if (TEST_PROTECT()) {
+        __schedule_priv_data_t *priv = schedule_test_build_one(node, SCHEDULE_TEST_DOW_ONCE);
+        armed = priv->due_ts;
+        TEST_ASSERT_TRUE_MESSAGE(armed > time(NULL), "setup must arm for a future instant");
+        priv->next_fire_ts = 0;
+        ready = true;
+    }
+    esp_rmaker_node_unlock(node);
+
+    /* The visitor takes the node lock itself. */
+    if (ready && TEST_PROTECT()) {
+        TEST_ASSERT_EQUAL(ESP_RMAKER_OK, __reschedule_node_visitor(node, NULL));
+        TEST_ASSERT_EQUAL_MESSAGE(1, schedule_test_sched(node)->count,
+                                  "a one-shot not yet due must survive the deferred arm");
+        TEST_ASSERT_EQUAL_MESSAGE((int)armed, (int)schedule_test_priv_at(node, 0)->next_fire_ts,
+                                  "the deferred arm must arm it");
+    }
+    schedule_test_node_teardown(node);
+}
+
+void test_schedules_armed_one_shot_left_to_its_timer(void)
+{
+    /* An armed one-shot whose instant has come: its timer is about to fire. A
+     * re-arm in that second (e.g. a timezone change) must not touch it --
+     * esp_schedule would see the instant as passed, treat the one-shot as fired
+     * and stop its timer without firing it, and the re-arm would then drop it
+     * as spent. The fire path removes it. */
+    char json[256];
+    snprintf(json, sizeof(json),
+             "[{\"enabled\":true,\"id\":\"due_now\",\"triggers\":[{\"rsec\":60,\"ts\":%lld}],"
+             "\"action\":{\"x\":1}}]", (long long)(time(NULL) + 3600));
+
+    esp_rmaker_node_t *node = schedule_test_node_setup();
+    volatile bool ready = false;
+    volatile time_t due = 0;
+    esp_rmaker_node_lock(node);
+    if (TEST_PROTECT()) {
+        __schedule_priv_data_t *priv = schedule_test_build_one(node, json);
+        TEST_ASSERT_NOT_EQUAL(0, (int)priv->next_fire_ts);
+
+        /* Move both esp_schedule's instant and ours to "now", leaving the
+         * timer armed, as it is in the second before it fires. */
+        due = time(NULL) - 1;
+        esp_schedule_config_t cfg = {0};
+        TEST_ASSERT_EQUAL(ESP_OK, esp_schedule_get(schedule_test_sched(node)->handles[0], &cfg));
+        cfg.trigger.next_scheduled_time_utc = due;
+        TEST_ASSERT_EQUAL(ESP_OK, esp_schedule_edit(schedule_test_sched(node)->handles[0], &cfg));
+        priv->next_fire_ts = due;
+        priv->due_ts = due;
+        ready = true;
+    }
+    esp_rmaker_node_unlock(node);
+
+    /* The visitor takes the node lock itself. */
+    if (ready && TEST_PROTECT()) {
+        TEST_ASSERT_EQUAL(ESP_RMAKER_OK, __reschedule_node_visitor(node, NULL));
+        TEST_ASSERT_EQUAL_MESSAGE(1, schedule_test_sched(node)->count,
+                                  "an armed one-shot that is due must be left to its timer");
+        TEST_ASSERT_EQUAL_MESSAGE((int)due, (int)schedule_test_priv_at(node, 0)->next_fire_ts,
+                                  "the re-arm must not touch an armed one-shot that is due");
+    }
+    schedule_test_node_teardown(node);
+}
+
+void test_schedules_deferred_arm_persists_ts_of_cloud_one_shot(void)
+{
+    /* RMNG-83 via the cloud: a "Once" pushed before time sync is stored without
+     * "ts" and unarmed. The deferred arm gives it an instant, and the stored
+     * payload must be rewritten with it, or a power cut past the due time
+     * brings it back for its next occurrence. */
+    esp_rmaker_node_t *node = schedule_test_node_setup();
+    volatile bool ready = false;
+    volatile bool dirty = false;
+    volatile time_t due = 0;
+    char *volatile out = NULL;
+    esp_rmaker_node_lock(node);
+    if (TEST_PROTECT()) {
+        __schedule_priv_data_t *priv = schedule_test_build_one(node, SCHEDULE_TEST_DOW_ONCE);
+        priv->next_fire_ts = 0;
+        priv->due_ts = 0;
+        dirty = __rearm_node_locked(node);
+        due = priv->due_ts;
+        out = __serialize_node_schedules_locked(node);
+        ready = true;
+    }
+    esp_rmaker_node_unlock(node);
+
+    if (ready && TEST_PROTECT()) {
+        TEST_ASSERT_TRUE_MESSAGE(due > time(NULL), "the deferred arm must give it a future instant");
+        TEST_ASSERT_TRUE_MESSAGE(dirty, "a one-shot that got its instant must be persisted");
+        TEST_ASSERT_NOT_NULL(out);
+        char expect[32];
+        snprintf(expect, sizeof(expect), "\"ts\":%lld", (long long)due);
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out, expect), "the rewrite must carry the armed instant");
+    }
+    free(out);
+    schedule_test_node_teardown(node);
+}
+
+void test_schedules_rearm_unchanged_is_not_persisted(void)
+{
+    /* The converse: a re-arm that changes nothing (a one-shot already armed
+     * for the same instant, a repeating schedule) must not cost a flash write
+     * on every timezone change or time sync. */
+    const char *json = "[{\"enabled\":true,\"id\":\"once\",\"triggers\":[{\"d\":0,\"m\":600}],\"action\":{\"x\":1}},"
+                       "{\"enabled\":true,\"id\":\"weekly\",\"triggers\":[{\"d\":127,\"m\":600}],\"action\":{\"x\":1}}]";
+    esp_rmaker_node_t *node = schedule_test_node_setup();
+    volatile bool ready = false;
+    volatile bool dirty = true;
+    volatile int count = 0;
+    esp_rmaker_node_lock(node);
+    if (TEST_PROTECT()) {
+        TEST_ASSERT_EQUAL(ESP_RMAKER_OK,
+                          __build_schedule_details_for_node_locked(node, NULL, json, strlen(json)));
+        TEST_ASSERT_EQUAL(2, schedule_test_sched(node)->count);
+        dirty = __rearm_node_locked(node);
+        count = schedule_test_sched(node)->count;
+        ready = true;
+    }
+    esp_rmaker_node_unlock(node);
+
+    if (ready && TEST_PROTECT()) {
+        TEST_ASSERT_EQUAL(2, count);
+        TEST_ASSERT_FALSE_MESSAGE(dirty, "a re-arm that changed nothing must not rewrite the payload");
+    }
+    schedule_test_node_teardown(node);
+}
+
+void test_schedules_serialize_keeps_ts_while_arm_deferred(void)
+{
+    /* The replay rewrites the stored payload right after building, before a
+     * cold boot's deferred arm. An unarmed one-shot must write its persisted
+     * instant back, or the next boot has nothing to check against. */
+    esp_rmaker_node_t *node = schedule_test_node_setup();
+    esp_rmaker_node_lock(node);
+    if (TEST_PROTECT()) {
+        TEST_ASSERT_EQUAL(ESP_RMAKER_OK,
+                          __build_schedule_details_for_node_locked(node, NULL, SCHEDULE_TEST_DOW_ONCE,
+                                  strlen(SCHEDULE_TEST_DOW_ONCE)));
+        __schedule_priv_data_t *priv = schedule_test_priv_at(node, 0);
+        priv->next_fire_ts = 0;
+        priv->due_ts = 1700000000;
+
+        char *out = __serialize_node_schedules_locked(node);
+        TEST_ASSERT_NOT_NULL(out);
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(out, "\"ts\":1700000000"),
+                                     "an unarmed one-shot must persist its last known instant");
+        free(out);
+    }
+    esp_rmaker_node_unlock(node);
+    schedule_test_node_teardown(node);
+}
+
 void test_schedules_arm_drops_year_bounded_repeating_after_expiry(void)
 {
     /* A *repeating* schedule bounded to a year that has passed (shape DATE-5:

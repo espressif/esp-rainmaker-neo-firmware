@@ -88,12 +88,34 @@
  *    inferring it from our own fire path would race that re-arm and risk
  *    deleting a live schedule.
  *
- *  - *Replay.* A one-shot's armed instant is persisted as ``ts``, so a stored
- *    entry whose ``ts`` is already behind us is skipped without even building a
- *    handle. That covers a one-shot that came due while the device was off, and
- *    one that fired but whose removal write was lost. ``ts`` is deliberately not
- *    persisted for repeating triggers: theirs moves on every arm, which would
- *    make the payload differ on every boot and cost a flash write each time.
+ *  - *Replay.* A one-shot's armed instant is persisted as ``ts`` and carried in
+ *    ``priv_data.due_ts``, so a stored entry whose ``ts`` is already behind us
+ *    is not restored. That covers a one-shot that came due while the device was
+ *    off, and one that fired but whose removal write was lost. ``ts`` is
+ *    deliberately not persisted for repeating triggers: theirs moves on every
+ *    arm, which would make the payload differ on every boot and cost a flash
+ *    write each time.
+ *
+ *    The check needs a valid clock, which a cold boot (power loss, no RTC
+ *    backup) does not have at replay. The entry is then restored with its arm
+ *    deferred, and the same check runs again on the deferred arm
+ *    (::esp_rmaker_schedule_service_arm_all) once time is synced. Without that
+ *    second check esp_schedule would compute the *next* occurrence of the
+ *    one-shot's time of day -- tomorrow, or next month for a date -- and fire
+ *    it then. ``due_ts`` is what keeps the persisted instant alive across the
+ *    deferral: ``next_fire_ts`` is still zero while unarmed, so serializing
+ *    from it would drop ``ts`` from the replay's rewrite.
+ *
+ *    The deferred arm, and a timezone re-arm, rewrite the stored payload when
+ *    they change a one-shot's ``due_ts``. A one-shot that the cloud pushes
+ *    before time sync is stored without ``ts`` and only gets an instant on that
+ *    arm; without the rewrite a power cut past its due time would bring it back
+ *    for its next occurrence.
+ *
+ *    A re-arm skips a one-shot that is armed and whose instant has come: its
+ *    fire is on its way (or has run and its removal is queued). Re-arming it in
+ *    that second would make esp_schedule treat it as fired and stop its timer
+ *    without firing it.
  *
  * A prune deliberately leaves the persisted schedule *version* alone: voiding
  * it would make the cloud re-push the expired schedule, which would be pruned
@@ -206,6 +228,11 @@ typedef struct {
  *       readers holding the node lock. It is a single aligned word and purely
  *       advisory (a stale read costs at most one redundant persist), so it is
  *       deliberately not locked.
+ *
+ * ``due_ts`` is the instant a one-shot is due: the persisted ``ts`` on replay,
+ * then whatever each successful arm reports. Unlike ``next_fire_ts`` it is not
+ * cleared before an arm, so it survives a deferred (pre-timesync) arm. It is
+ * what is persisted as ``ts`` and what ::__one_shot_came_due checks.
  */
 typedef struct {
     __schedule_action_t action;              /**< Action to fire. */
@@ -213,6 +240,7 @@ typedef struct {
     char cloud_id[MAX_SCHEDULE_NAME_LEN + 1];  /**< Cloud-side schedule id. */
     bool one_shot;                             /**< Trigger fires at most once. */
     time_t next_fire_ts;                       /**< Instant esp_schedule armed for; 0 if unarmed. */
+    time_t due_ts;                             /**< Last known due instant; 0 if unknown. */
 } __schedule_priv_data_t;
 
 /* Variables *******************************************************/
@@ -446,6 +474,32 @@ static void __invalidate_sched_version(const esp_rmaker_node_t *node);
  */
 static bool __schedule_is_spent(const __schedule_priv_data_t *priv);
 
+/**
+ * @brief Whether a one-shot that is not armed already came due.
+ *
+ * Checked before arming a schedule that has not been armed in this run: on
+ * replay, and on the deferred arm once time syncs. esp_schedule cannot answer
+ * this itself, because it arms a one-shot for the *next* occurrence of its time
+ * of day or date, so one that came due while the device was off would be armed
+ * for tomorrow (or next month) instead of being dropped.
+ *
+ * An armed one-shot (``next_fire_ts`` set) is not checked here: its due instant
+ * may be "now" with the fire still on its way, and the fire path removes it.
+ * The re-arm leaves such a one-shot alone (see ::__rearm_node_locked).
+ *
+ * @param[in] priv priv_data of the schedule.
+ * @return true if the one-shot must be dropped without arming. false without a
+ *         synced clock.
+ */
+static bool __one_shot_came_due(const __schedule_priv_data_t *priv);
+
+/**
+ * @brief Whether a known instant is already behind a synced clock.
+ * @param[in] ts Instant to check; 0 means unknown.
+ * @return false for 0 or without a synced clock.
+ */
+static bool __instant_passed(time_t ts);
+
 /* --- Per-node handle list ops (caller holds the node lock) --- */
 
 /**
@@ -513,7 +567,7 @@ static void __schedule_trigger_callback(esp_schedule_handle_t handle, void *priv
 
 /**
  * @brief esp_schedule timestamp callback. Records the instant the schedule was
- *        armed for into ``priv_data.next_fire_ts``.
+ *        armed for into ``priv_data.next_fire_ts`` and ``priv_data.due_ts``.
  *
  * esp_schedule invokes this from ``start_timer`` only once it has a real future
  * occurrence - both early-return paths (invalid clock, no next occurrence) skip
@@ -620,6 +674,18 @@ static void __update_details_work_queue_task(void *arg);
  * @return ESP_RMAKER_OK on success, otherwise error code.
  */
 static esp_rmaker_error_t __reschedule_node_visitor(const esp_rmaker_node_t *node, void *priv);
+
+/**
+ * @brief Re-arm every schedule of a node, dropping one-shots that came due.
+ *
+ * The body of ::__reschedule_node_visitor, without the lock and the persist.
+ * Caller holds the node lock.
+ *
+ * @param[in] node The node to re-arm.
+ * @return true if the stored payload must be rewritten: a schedule was removed,
+ *         or a one-shot's ``due_ts`` (persisted as ``ts``) changed.
+ */
+static bool __rearm_node_locked(const esp_rmaker_node_t *node);
 
 /**
  * @brief Reschedule all schedules in the event of a timezone change.
@@ -816,13 +882,15 @@ static void __emit_schedule(json_gen_str_t *jptr, const esp_schedule_config_t *c
      * relative trigger would recompute ``now + rsec`` and fire again on every
      * boot. Read from priv_data because ``esp_schedule_get`` only fills
      * ``next_scheduled_time_utc`` for RELATIVE triggers, whereas the timestamp
-     * callback supplies it for every type.
+     * callback supplies it for every type. ``due_ts`` rather than
+     * ``next_fire_ts``, so a replay whose arm is deferred until time syncs
+     * writes the persisted instant back instead of dropping it.
      *
      * Deliberately not emitted for repeating triggers: their next-fire moves on
      * every arm, so emitting it would make the serialized form differ on every
      * boot and cost a flash write each time (see ::__reload_for_node). */
-    if (priv->one_shot && priv->next_fire_ts != 0) {
-        json_gen_obj_set_int(jptr, "ts", (int)priv->next_fire_ts);
+    if (priv->one_shot && priv->due_ts != 0) {
+        json_gen_obj_set_int(jptr, "ts", (int)priv->due_ts);
     }
     json_gen_end_object(jptr);
     json_gen_pop_array(jptr);
@@ -990,6 +1058,16 @@ static bool __schedule_is_spent(const __schedule_priv_data_t *priv)
     return priv->next_fire_ts == 0;
 }
 
+static bool __instant_passed(time_t ts)
+{
+    return ts != 0 && osal_timesync_is_synced() && ts <= time(NULL);
+}
+
+static bool __one_shot_came_due(const __schedule_priv_data_t *priv)
+{
+    return priv && priv->one_shot && priv->next_fire_ts == 0 && __instant_passed(priv->due_ts);
+}
+
 static void __node_release_locked(const esp_rmaker_node_t *node)
 {
     node_schedule_state_t *s = __node_sched(node);
@@ -1132,6 +1210,7 @@ static void __schedule_timestamp_callback(esp_schedule_handle_t handle, uint32_t
     __schedule_priv_data_t *priv = (__schedule_priv_data_t *)priv_data;
     if (priv) {
         priv->next_fire_ts = (time_t)next_timestamp;
+        priv->due_ts = (time_t)next_timestamp;
     }
 }
 
@@ -1484,16 +1563,13 @@ static esp_rmaker_error_t __build_schedule_details_for_node_locked(
 
         /* A one-shot whose armed instant is already behind us is spent: it either
          * fired and the write that removed it was lost, or it came due while the
-         * device was powered off. Either way it must not be recreated, and there
-         * is no point building a handle just to prune it. Only ever true when
-         * replaying our own payload -- the cloud never sends "ts". */
-        if (one_shot && persisted_fire_ts != 0) {
-            time_t now = 0;
-            time(&now);
-            if (osal_timesync_is_synced() && persisted_fire_ts <= now) {
-                OSAL_LOGI(TAG, "One-shot schedule '%s' already came due; not restoring it", cloud_id);
-                goto cleanup;
-            }
+         * device was powered off. Either way it must not be recreated. Only ever
+         * true when replaying our own payload -- the cloud never sends "ts".
+         * Without a synced clock this cannot be told yet; the deferred arm
+         * repeats the check (::__rearm_node_locked). */
+        if (one_shot && __instant_passed(persisted_fire_ts)) {
+            OSAL_LOGI(TAG, "One-shot schedule '%s' already came due; not restoring it", cloud_id);
+            goto cleanup;
         }
 
         /* Get validity */
@@ -1515,6 +1591,7 @@ static esp_rmaker_error_t __build_schedule_details_for_node_locked(
             __schedule_priv_data_free(priv);
             goto cleanup;
         }
+        priv->due_ts = persisted_fire_ts;
         schedule_config.priv_data = priv;
         schedule_config.trigger_cb = __schedule_trigger_callback;
         schedule_config.timestamp_cb = __schedule_timestamp_callback;
@@ -1637,15 +1714,13 @@ static void __update_details_work_queue_task(void *arg_in)
 
 /* --- Timezone change event handling --- */
 
-static esp_rmaker_error_t __reschedule_node_visitor(const esp_rmaker_node_t *node, void *priv)
+static bool __rearm_node_locked(const esp_rmaker_node_t *node)
 {
-    (void)priv;
     node_schedule_state_t *s = __node_sched(node);
-    if (!s || s->count == 0) {
-        return ESP_RMAKER_OK;
+    if (!s) {
+        return false;
     }
-    bool pruned = false;
-    esp_rmaker_node_lock(node);
+    bool dirty = false;
     /* Walk backwards: a prune compacts the array, and counting down keeps the
      * remaining indices valid. */
     for (uint8_t i = s->count; i > 0; i--) {
@@ -1662,17 +1737,63 @@ static esp_rmaker_error_t __reschedule_node_visitor(const esp_rmaker_node_t *nod
             continue;
         }
         __schedule_priv_data_t *sp = (__schedule_priv_data_t *)cfg.priv_data;
-        if (__arm_or_defer(h, sp) && __schedule_is_spent(sp)) {
-            if (sp && sp->cloud_id[0] && __node_remove_by_cloud_id_locked(node, sp->cloud_id)) {
-                OSAL_LOGI(TAG, "Schedule '%s' has no occurrence left after re-arm; removing it",
-                          sp->cloud_id);
-                pruned = true;
+        if (!sp || !sp->cloud_id[0]) {
+            (void)__arm_or_defer(h, sp);
+            continue;
+        }
+        /* An armed one-shot whose instant has come: its fire is on its way, or
+         * has run and its removal is queued. Re-arming it now would make
+         * esp_schedule see it as fired and stop its timer without firing it. */
+        if (sp->one_shot && sp->next_fire_ts != 0 && sp->next_fire_ts <= time(NULL)) {
+            continue;
+        }
+        /* Removal frees ``sp``, so log from a copy of the id. */
+        char cloud_id[MAX_SCHEDULE_NAME_LEN + 1];
+        memcpy(cloud_id, sp->cloud_id, sizeof(cloud_id));
+
+        /* A one-shot replayed before time synced (cold boot) could not be
+         * checked against its persisted instant then; do it now, before
+         * esp_schedule arms it for the next occurrence of its time of day. */
+        if (__one_shot_came_due(sp)) {
+            if (__node_remove_by_cloud_id_locked(node, cloud_id)) {
+                OSAL_LOGI(TAG, "One-shot schedule '%s' came due before it could be armed; removing it",
+                          cloud_id);
+                dirty = true;
             }
+            continue;
+        }
+        const time_t due_before = sp->due_ts;
+        if (__arm_or_defer(h, sp) && __schedule_is_spent(sp)) {
+            if (__node_remove_by_cloud_id_locked(node, cloud_id)) {
+                OSAL_LOGI(TAG, "Schedule '%s' has no occurrence left after re-arm; removing it",
+                          cloud_id);
+                dirty = true;
+            }
+            continue;
+        }
+        /* A one-shot's instant is persisted as ``ts``. One the cloud pushed
+         * before time sync was stored without it, and a timezone change moves
+         * it: either way the stored payload must follow, or a power cut past
+         * the due time would bring the one-shot back. */
+        if (sp->one_shot && sp->due_ts != due_before) {
+            dirty = true;
         }
     }
+    return dirty;
+}
+
+static esp_rmaker_error_t __reschedule_node_visitor(const esp_rmaker_node_t *node, void *priv)
+{
+    (void)priv;
+    node_schedule_state_t *s = __node_sched(node);
+    if (!s || s->count == 0) {
+        return ESP_RMAKER_OK;
+    }
+    esp_rmaker_node_lock(node);
+    bool dirty = __rearm_node_locked(node);
     esp_rmaker_node_unlock(node);
 
-    if (pruned) {
+    if (dirty) {
         (void)__reserialize_and_persist(node);
     }
     return ESP_RMAKER_OK;
