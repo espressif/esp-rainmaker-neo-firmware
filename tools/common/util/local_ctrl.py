@@ -432,11 +432,13 @@ class LocalController:
                     if session_data and session_data.get("transport") is not None:
                         return session_key, session_data
                 else:
+                    # A cached miss can be one lost mDNS reply, so resolve again.
                     self._log(
-                        f"Service unavailable for node_id={node_id}, capability={capability} (cached)"
+                        f"Service unavailable for node_id={node_id}, capability={capability} (cached), resolving again"
                     )
-                    return None, None
+                    force_refresh = True
 
+        if not force_refresh:
             for session_key, session_data in self._local_ctrl_sessions.items():
                 if not session_key.startswith(f"{node_id}:"):
                     continue
