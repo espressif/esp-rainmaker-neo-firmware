@@ -221,15 +221,38 @@ static int __find_slot_by_local_id_locked(const char *local_id)
 
 static int __find_slot_for_child_locked(esp_rmaker_bridge_child_handle_t child)
 {
-    if (!__table) {
+    /* Match the local ID too: a new child can reuse the pool slot of an old one.
+     * Reads the child, so the caller keeps it alive; with only a handle, use the handle lookup. */
+    const char *local_id = bridge_internal_child_local_id(child);
+    if (!__table || !local_id) {
         return -1;
     }
     for (int i = 0; i < CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN; i++) {
-        if (__table[i].used && __table[i].child == child) {
+        __handle_entry_t *e = &__table[i];
+        if (e->used && e->child == child && e->local_id && strcmp(e->local_id, local_id) == 0) {
             return i;
         }
     }
     return -1;
+}
+
+/* Reads only the table, so a child freed meanwhile is never touched */
+static int __find_slot_for_handle_locked(uint32_t handle)
+{
+    uint16_t slot, gen;
+    if (!__table || !__decode_handle(handle, &slot, &gen)) {
+        return -1;
+    }
+    return (__table[slot].used && __table[slot].gen == gen) ? (int)slot : -1;
+}
+
+void esp_rmaker_host_ctrl_bridge_on_reset(void)
+{
+    __tlock();
+    for (int i = 0; i < CONFIG_ESP_RMAKER_NEO_BRIDGE_MAX_CHILDREN; i++) {
+        __free_slot_locked(i);
+    }
+    __tunlock();
 }
 
 /* Translate a wire flag character to its bridge-side bit. Returns 0 for
@@ -467,7 +490,7 @@ static void __handle_remove_child(uint8_t *payload, size_t payload_length)
     char *local_id_copy = NULL;
     int slot = -1;
     __tlock();
-    slot = __find_slot_for_child_locked(child);
+    slot = __find_slot_for_handle_locked(handle);
     if (slot >= 0 && __table[slot].local_id) {
         local_id_copy = OSAL_STRDUP_EXTRAM(__table[slot].local_id);
     }
@@ -875,7 +898,7 @@ static void __handle_wait_flags(uint8_t *payload, size_t payload_length)
     int elapsed = 0;
     while (elapsed <= timeout_ms) {
         __tlock();
-        int slot = __find_slot_for_child_locked(child);
+        int slot = __find_slot_for_handle_locked(handle);
         bool satisfied = (slot >= 0) && ((__table[slot].flags & mask) == mask);
         __tunlock();
         if (satisfied) {
@@ -917,7 +940,7 @@ static void __handle_clear_flags(uint8_t *payload, size_t payload_length)
     }
 
     __tlock();
-    int slot = __find_slot_for_child_locked(child);
+    int slot = __find_slot_for_handle_locked(handle);
     if (slot >= 0) {
         __table[slot].flags &= (uint16_t)~mask;
     }

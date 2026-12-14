@@ -18,8 +18,6 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from helpers.node_host_ctrl import (
-    operate_with_named_shadow_connection,
-    read_named_shadow,
     cold_reboot_node_host_ctrl,
     restart_node_host_ctrl_without_reset,
     start_node_host_ctrl,
@@ -286,12 +284,17 @@ def test_bridge_child_acts_like_normal_device(bridge_with_one_child):
     )
     assert child.thing_name is not None
 
-    # Named shadow under child thing.
-    def op_func():
-        named_shadow_reported = read_named_shadow(user, child.thing_name, group_id)
-        _verify_config_with_named_shadow_reported(child_config, named_shadow_reported)
-
-    operate_with_named_shadow_connection(op_func, user, child.thing_name, group_id)
+    # Named shadow under child thing. Poll: the parent's state_reported flag can come
+    # from a publish that is not the child's full report.
+    device_ids = [d["id"] for d in child_config.get("devices", [])]
+    _, named_shadow_reported = poll_child_named_shadow_until(
+        user,
+        child,
+        group_id,
+        lambda shadow: bool(shadow) and all(d in shadow for d in device_ids),
+        max_retries=8,
+    )
+    _verify_config_with_named_shadow_reported(child_config, named_shadow_reported or {})
 
     # TODO: indexed shadow validation — no per-child get_indexed_shadow on
     # BridgeChildHostCtrl, and the cloud-read path's payload shape differs from
@@ -805,11 +808,25 @@ def test_bridge_child_subgroup_shadow_migration(bridge_with_one_child):
     _assert_shadow_has_child_config(a_group_info)
 
     # 3. Migrate child A → B (remove from A, add to B).
+    # Each subgroup call sends its own group_info, so wait for the remove before the add.
     child.clear_on_group_info()
     node_host_ctrl.clear_on_state_reported()
     group_api.remove_node_from_subgroup(
         group_id=group_id, subgroup_id=subgroup_a, node_id=child_thing_name
     )
+    assert child.wait_on_group_info(15000), (
+        "Child did not receive group_info after remove_node_from_subgroup(A)"
+    )
+    assert node_host_ctrl.wait_on_state_reported(15000), (
+        "Parent did not report state after child removal from A"
+    )
+    removed_group_info = child.get_group_info_str()
+    assert removed_group_info.split("-")[1:] == [], (
+        f"Child group_info still has a subgroup after removal from A: {removed_group_info!r}"
+    )
+
+    child.clear_on_group_info()
+    node_host_ctrl.clear_on_state_reported()
     group_api.add_node_to_subgroup(
         group_id=group_id, subgroup_id=subgroup_b, node_id=child_thing_name
     )
