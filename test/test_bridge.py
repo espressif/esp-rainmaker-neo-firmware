@@ -18,8 +18,6 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from helpers.node_host_ctrl import (
-    operate_with_named_shadow_connection,
-    read_named_shadow,
     cold_reboot_node_host_ctrl,
     restart_node_host_ctrl_without_reset,
     start_node_host_ctrl,
@@ -286,12 +284,17 @@ def test_bridge_child_acts_like_normal_device(bridge_with_one_child):
     )
     assert child.thing_name is not None
 
-    # Named shadow under child thing.
-    def op_func():
-        named_shadow_reported = read_named_shadow(user, child.thing_name, group_id)
-        _verify_config_with_named_shadow_reported(child_config, named_shadow_reported)
-
-    operate_with_named_shadow_connection(op_func, user, child.thing_name, group_id)
+    # Named shadow under child thing. Poll: the parent's state_reported flag can come
+    # from a publish that is not the child's full report.
+    device_ids = [d["id"] for d in child_config.get("devices", [])]
+    _, named_shadow_reported = poll_child_named_shadow_until(
+        user,
+        child,
+        group_id,
+        lambda shadow: bool(shadow) and all(d in shadow for d in device_ids),
+        max_retries=8,
+    )
+    _verify_config_with_named_shadow_reported(child_config, named_shadow_reported or {})
 
     # TODO: indexed shadow validation — no per-child get_indexed_shadow on
     # BridgeChildHostCtrl, and the cloud-read path's payload shape differs from
