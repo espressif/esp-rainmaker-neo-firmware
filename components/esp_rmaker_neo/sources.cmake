@@ -59,7 +59,7 @@ if (ESP_PLATFORM AND IDF_TARGET STREQUAL "linux")
     list(APPEND RMNG_SRCS "${RMNG_SRC_DIR}/services/svc_local_endpoints_stub.c")
 elseif (ESP_PLATFORM)
     list(APPEND RMNG_SRCS "${RMNG_SRC_DIR}/services/svc_local_endpoints.c")
-    list(APPEND RMNG_PRIV_REQUIRES protocomm)
+    list(APPEND RMNG_PRIV_REQUIRES protocomm esp_http_server)
 else ()
     # protocomm-posix is a separate static lib built by osal; the local endpoints service is its only consumer, so link
     # it here rather than making every osal consumer pay for it.

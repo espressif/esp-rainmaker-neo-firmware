@@ -58,6 +58,7 @@
 #ifdef CONFIG_IDF_TARGET
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_http_server.h"
 #endif
 
 /* Constants includes. */
@@ -97,6 +98,9 @@ typedef struct {
     char *name; /**< Hostname / service instance name (node ID) */
     char *pop; /**< PoP (NULL when not in use) */
     protocomm_t *pc; /**< Protocomm instance owned by this service */
+#ifdef CONFIG_IDF_TARGET
+    httpd_handle_t httpd; /**< HTTP server under protocomm (protocomm keeps a pointer to this field) */
+#endif
     char *version_json; /**< Version endpoint payload (owned; protocomm keeps the pointer) */
     uint16_t port; /**< Effective HTTP port */
     bool discovery_initialized; /**< osal_discovery_init() succeeded, so teardown must deinit */
@@ -230,6 +234,13 @@ static char *__custom_pop = NULL;
  * @brief Names of application endpoints attached while local control is active.
  */
 #define LOCAL_CTRL_MAX_CUSTOM_ENDPOINTS 4
+
+#ifdef CONFIG_IDF_TARGET
+/**
+ * @brief Endpoints the service registers itself: version, session, get_params, set_params, get_config and ch_resp.
+ */
+#define LOCAL_CTRL_BUILTIN_ENDPOINTS 6
+#endif
 
 static char *__custom_ep_names[LOCAL_CTRL_MAX_CUSTOM_ENDPOINTS];
 
@@ -668,20 +679,42 @@ static esp_rmaker_error_t __core_start(void)
         goto __core_start_fail;
     }
 
+#ifdef CONFIG_IDF_TARGET
+    /* The service owns the server, so the URI handler table holds every endpoint it allows. */
+    httpd_config_t server_config = HTTPD_DEFAULT_CONFIG();
+    server_config.server_port = __priv_data->port;
+    server_config.stack_size = LOCAL_CTRL_STACK_SIZE;
+    server_config.task_priority = tskIDLE_PRIORITY + 5;
+    server_config.lru_purge_enable = true;
+    server_config.max_open_sockets = 1;
+    server_config.max_uri_handlers = LOCAL_CTRL_BUILTIN_ENDPOINTS + LOCAL_CTRL_MAX_CUSTOM_ENDPOINTS;
+    esp_err_t httpd_err = httpd_start(&__priv_data->httpd, &server_config);
+    if (httpd_err != ESP_OK) {
+        OSAL_LOGE(TAG, "Failed to start HTTP server: %d", (int) httpd_err);
+        __priv_data->httpd = NULL;
+        protocomm_delete(__priv_data->pc);
+        __priv_data->pc = NULL;
+        err = ESP_RMAKER_FAIL;
+        goto __core_start_fail;
+    }
+    protocomm_httpd_config_t httpd_config = {
+        .ext_handle_provided = true,
+        .data = {
+            .handle = &__priv_data->httpd,
+        },
+    };
+#else
     protocomm_httpd_config_t httpd_config = {
         .ext_handle_provided = false,
         .data = {
             .config = {
                 .port = __priv_data->port,
                 .stack_size = LOCAL_CTRL_STACK_SIZE,
-#ifdef CONFIG_IDF_TARGET
-                .task_priority = tskIDLE_PRIORITY + 5,
-#else
                 .task_priority = 5,
-#endif
             },
         },
     };
+#endif
     esp_err_t pc_err = protocomm_httpd_start(__priv_data->pc, &httpd_config);
     if (pc_err != ESP_OK) {
         OSAL_LOGE(TAG, "Failed to start HTTP server: %d", (int) pc_err);
@@ -761,6 +794,13 @@ static void __core_stop_if_idle(void)
         protocomm_delete(__priv_data->pc);
         __priv_data->pc = NULL;
     }
+#ifdef CONFIG_IDF_TARGET
+    /* protocomm_httpd_stop() does not stop a server that it did not start. */
+    if (__priv_data->httpd != NULL) {
+        (void) httpd_stop(__priv_data->httpd);
+        __priv_data->httpd = NULL;
+    }
+#endif
     if (__priv_data->discovery_initialized) {
         osal_err_t derr = osal_discovery_deinit();
         if (derr != OSAL_ERR_OK) {

@@ -115,6 +115,24 @@ void test_local_ctrl_custom_endpoint_table_full(void)
     __test_teardown(node);
 }
 
+void test_local_ctrl_custom_endpoint_table_full_leaves_room_for_chal_resp(void)
+{
+    esp_rmaker_node_t *node = __test_setup();
+    if (TEST_PROTECT()) {
+        TEST_ASSERT_NOT_NULL(node);
+        TEST_ASSERT_EQUAL(ESP_RMAKER_OK, esp_rmaker_local_ctrl_service_enable());
+
+        char name[16];
+        for (int i = 0; i < TEST_EP_MAX; i++) {
+            snprintf(name, sizeof(name), TEST_EP_NAME "%d", i);
+            TEST_ASSERT_EQUAL(ESP_RMAKER_OK, esp_rmaker_local_ctrl_add_endpoint(name, __test_ep_handler, NULL));
+        }
+        TEST_ASSERT_EQUAL(ESP_RMAKER_OK, esp_rmaker_chal_resp_service_enable());
+        TEST_ASSERT_TRUE(esp_rmaker_chal_resp_service_is_enabled());
+    }
+    __test_teardown(node);
+}
+
 void test_local_ctrl_custom_endpoint_removed_on_disable(void)
 {
     esp_rmaker_node_t *node = __test_setup();
