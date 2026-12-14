@@ -805,11 +805,25 @@ def test_bridge_child_subgroup_shadow_migration(bridge_with_one_child):
     _assert_shadow_has_child_config(a_group_info)
 
     # 3. Migrate child A → B (remove from A, add to B).
+    # Each subgroup call sends its own group_info, so wait for the remove before the add.
     child.clear_on_group_info()
     node_host_ctrl.clear_on_state_reported()
     group_api.remove_node_from_subgroup(
         group_id=group_id, subgroup_id=subgroup_a, node_id=child_thing_name
     )
+    assert child.wait_on_group_info(15000), (
+        "Child did not receive group_info after remove_node_from_subgroup(A)"
+    )
+    assert node_host_ctrl.wait_on_state_reported(15000), (
+        "Parent did not report state after child removal from A"
+    )
+    removed_group_info = child.get_group_info_str()
+    assert removed_group_info.split("-")[1:] == [], (
+        f"Child group_info still has a subgroup after removal from A: {removed_group_info!r}"
+    )
+
+    child.clear_on_group_info()
+    node_host_ctrl.clear_on_state_reported()
     group_api.add_node_to_subgroup(
         group_id=group_id, subgroup_id=subgroup_b, node_id=child_thing_name
     )
