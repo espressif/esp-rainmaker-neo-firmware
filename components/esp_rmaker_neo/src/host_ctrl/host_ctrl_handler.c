@@ -504,6 +504,9 @@ static void __handle_stop(uint8_t *buffer, size_t buffer_length)
 static void __handle_reset(void)
 {
     esp_rmaker_host_ctrl_data_model_on_reset();
+#ifdef CONFIG_ESP_RMAKER_NEO_BRIDGE_ENABLE
+    esp_rmaker_host_ctrl_bridge_on_reset();
+#endif
 
     esp_rmaker_error_t err = __esp_rmaker_host_ctrl_reset();
     if (err != ESP_RMAKER_OK) {

@@ -36,6 +36,11 @@ extern "C" {
  */
 void esp_rmaker_host_ctrl_bridge_handle(char sub_char, uint8_t *payload, size_t payload_length);
 
+/**
+ * @brief Free every child handle; call on a reset that removes all children.
+ */
+void esp_rmaker_host_ctrl_bridge_on_reset(void);
+
 #ifdef __cplusplus
 }
 #endif
