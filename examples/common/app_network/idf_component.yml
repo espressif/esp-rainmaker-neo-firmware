@@ -3,10 +3,15 @@ version: "0.8.0"
 description: "Network provisioning and RainMaker Neo bring-up for the examples. Wi-Fi/Thread on ESP-IDF, no-op on POSIX."
 license: "CC0-1.0"
 dependencies:
-  # Reuse external dependencies from rmaker_app_network
+  # 1.6.0 routes app_network_start_neo() through the BLE transport in no-network mode.
   espressif/rmaker_app_network:
-    version: "^1.5.0"
+    version: "^1.6.0"
     require: public
+    rules:
+      - if: "target not in [linux]"
+  # 1.5.0 adds NETWORK_PROV_NETWORK_TYPE_NONE, which the no-network choice depends on.
+  espressif/network_provisioning:
+    version: "^1.5.0"
     rules:
       - if: "target not in [linux]"
   # Provides osal, which the public header includes.

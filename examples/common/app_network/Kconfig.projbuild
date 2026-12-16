@@ -1,17 +1,31 @@
 menu "ESP RainMaker Neo App Network Configuration"
+    # The network type is network_provisioning's to decide; this choice only follows it, so
+    # exactly one member is selectable in any configuration and the two cannot disagree.
     choice APP_NETWORK_PROTOCOL_TYPE
         prompt "ESP RainMaker Neo Network Type"
+        default APP_NETWORK_NO_NETWORK if NETWORK_PROV_NETWORK_TYPE_NONE
         default APP_NETWORK_OVER_WIFI
         help
             Network protocol type over which the app will run.
 
         config APP_NETWORK_OVER_WIFI
-            depends on OSAL_NETWORK_WIFI_AVAILABLE
+            depends on OSAL_NETWORK_WIFI_AVAILABLE && !NETWORK_PROV_NETWORK_TYPE_NONE
             bool "ESP RainMaker Neo over Wi-Fi"
 
         config APP_NETWORK_OVER_THREAD
-            depends on OSAL_NETWORK_THREAD_AVAILABLE
+            depends on OSAL_NETWORK_THREAD_AVAILABLE && !NETWORK_PROV_NETWORK_TYPE_NONE
             bool "ESP RainMaker Neo over Thread"
+
+        config APP_NETWORK_NO_NETWORK
+            depends on NETWORK_PROV_NETWORK_TYPE_NONE
+            bool "No network (provisioning transport only)"
+            help
+                Derived from network_provisioning's NETWORK_PROV_NETWORK_TYPE_NONE: there is
+                no Wi-Fi or Thread network to provision, as on a Sidewalk node that only needs
+                the BLE transport. app_network then builds without the Wi-Fi/Thread paths (no
+                wifi/thread internals, no provisioning console; esp_wifi is still linked via
+                mDNS), and app_network_start_neo() brings up the BLE transport and the protocomm
+                session only. The node is local-only.
     endchoice
 
     config APP_NETWORK_OVER_THREAD_IPV4_NETWORKING
@@ -34,7 +48,7 @@ menu "ESP RainMaker Neo App Network Configuration"
 
     config APP_NETWORK_PROV_CONSOLE_CMD
         bool "Enable the provisioning console command"
-        depends on ESP_RMAKER_NEO_CONSOLE_ENABLE
+        depends on ESP_RMAKER_NEO_CONSOLE_ENABLE && !APP_NETWORK_NO_NETWORK
         default y
         help
             Register a console command that provisions the node from the serial console, without a
@@ -67,10 +81,10 @@ menu "ESP RainMaker Neo App Network Configuration"
 
     endchoice
 
-    # A BLE session only node never joins a network, so the SDK is built without the cloud path.
+    # A BLE-session-only or no-network node never joins a network: build without the cloud path.
     config APP_NETWORK_NEO_LOCAL_ONLY
         bool
-        default y if APP_NETWORK_BLE_MODE_SESSION_ONLY
+        default y if APP_NETWORK_BLE_MODE_SESSION_ONLY || APP_NETWORK_NO_NETWORK
         select ESP_RMAKER_NEO_LOCAL_ONLY
 
 endmenu
