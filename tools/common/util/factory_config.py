@@ -54,7 +54,7 @@ class FactoryConfig:
         thing_name_prefix: str,
         key_type: str = "ec",
         codesign_cert_path: Optional[Path] = None,
-        capabilities: Optional[list[str]] = None,
+        roles: Optional[list[str]] = None,
     ):
         if key_type not in ("ec", "rsa"):
             raise ValueError("Invalid key type. Use 'ec' or 'rsa'.")
@@ -63,9 +63,8 @@ class FactoryConfig:
         self.thing_name = (
             f"{thing_name_prefix}-{int(time.time_ns() / 1000)}-{uuid.uuid4().hex[:8]}"
         )
-        # Capability strings forwarded to the registration API; drives
-        # per-capability server-side policy attachment.
-        self.capabilities = list(capabilities) if capabilities else None
+        # Roles the registration API attaches a policy for, e.g. ["bridge"].
+        self.roles = list(roles) if roles else None
 
         # Must be read from sdkconfig.h
         self.factory_part_label = None
@@ -200,9 +199,7 @@ class FactoryConfig:
 
         # Register through the admin API if an admin user is provided
         if admin_user is not None:
-            return admin_user.register_node(
-                device=device, capabilities=self.capabilities
-            )
+            return admin_user.register_node(device=device, roles=self.roles)
 
         # Otherwise invoke the admin registration Lambda directly, as a superadmin: the
         # handler resolves its caller from the identity and answers 401 without one.
@@ -210,7 +207,7 @@ class FactoryConfig:
         for attempt in range(_REGISTER_MAX_ATTEMPTS):
             try:
                 return device.register_test_node(
-                    capabilities=self.capabilities,
+                    roles=self.roles,
                     caller_identity=node_registrar_identity(),
                 )
             except Exception as e:
@@ -254,17 +251,17 @@ class FactoryConfigFactory:
         thing_name_prefix: str,
         key_type: str = "ec",
         codesign_cert_path: Optional[Path] = None,
-        capabilities: Optional[list[str]] = None,
+        roles: Optional[list[str]] = None,
     ):
         self.thing_name_prefix = thing_name_prefix
         self.key_type = key_type
         self.codesign_cert_path = codesign_cert_path
-        self.capabilities = list(capabilities) if capabilities else None
+        self.roles = list(roles) if roles else None
 
     def create(self) -> FactoryConfig:
         return FactoryConfig(
             thing_name_prefix=self.thing_name_prefix,
             key_type=self.key_type,
             codesign_cert_path=self.codesign_cert_path,
-            capabilities=list(self.capabilities) if self.capabilities else None,
+            roles=list(self.roles) if self.roles else None,
         )
