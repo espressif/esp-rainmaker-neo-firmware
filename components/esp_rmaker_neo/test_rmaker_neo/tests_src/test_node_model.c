@@ -845,6 +845,60 @@ void test_node_config_param_metadata(void)
     __teardown(node);
 }
 
+void test_node_config_param_code(void)
+{
+    esp_rmaker_node_t *node = __setup();
+
+    esp_rmaker_device_t *device = esp_rmaker_device_create("Switch", "esp.device.switch", NULL);
+    TEST_ASSERT_NOT_NULL(device);
+
+    esp_rmaker_param_t *power = esp_rmaker_param_create("Power", "esp.param.power",
+                                esp_rmaker_bool(false), PROP_FLAG_READ | PROP_FLAG_WRITE);
+    TEST_ASSERT_NOT_NULL(power);
+
+    /* A second param deliberately left without a code, so the "only one code key"
+     * check below is meaningful. */
+    esp_rmaker_param_t *level = esp_rmaker_param_create("Level", "esp.param.brightness",
+                                esp_rmaker_int(0), PROP_FLAG_READ | PROP_FLAG_WRITE);
+    TEST_ASSERT_NOT_NULL(level);
+
+    _esp_rmaker_param_t *_power = (_esp_rmaker_param_t *)power;
+    /* Link: with no call the field is NULL. */
+    TEST_ASSERT_NULL(_power->code);
+
+    /* Copy: the code is duplicated, not aliased. Mutating the caller's buffer must
+     * not change the stored string, and the stored string lives at its own address. */
+    char buf[] = "p1";
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, esp_rmaker_param_add_code(power, buf));
+    TEST_ASSERT_TRUE(_power->code != buf);
+    buf[1] = 'X';
+    TEST_ASSERT_EQUAL_STRING("p1", _power->code);
+
+    /* Replace: a second call swaps the code (and must not leak the old one). */
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, esp_rmaker_param_add_code(power, "p"));
+    TEST_ASSERT_EQUAL_STRING("p", _power->code);
+
+    /* NULL args are rejected and leave the stored code untouched. */
+    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG, esp_rmaker_param_add_code(NULL, "p"));
+    TEST_ASSERT_EQUAL(ESP_RMAKER_INVALID_ARG, esp_rmaker_param_add_code(power, NULL));
+    TEST_ASSERT_EQUAL_STRING("p", _power->code);
+
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, esp_rmaker_device_add_param(device, power));
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, esp_rmaker_device_add_param(device, level));
+    TEST_ASSERT_EQUAL(ESP_RMAKER_OK, esp_rmaker_node_add_device(node, device));
+
+    char *config_str = esp_rmaker_get_node_config();
+    TEST_ASSERT_NOT_NULL(config_str);
+
+    /* Config: "code" sits immediately after "id" in the param entry. */
+    TEST_ASSERT_NOT_NULL(strstr(config_str, "\"id\":\"Power\",\"code\":\"p\""));
+    /* The code-less param carries no "code" key, so only one appears in the config. */
+    TEST_ASSERT_NULL(strstr(strstr(config_str, "\"code\":") + 1, "\"code\":"));
+
+    free(config_str);
+    __teardown(node);
+}
+
 void test_node_config_basic(void)
 {
     esp_rmaker_node_t *node = __setup();

@@ -113,6 +113,9 @@ static esp_rmaker_error_t esp_rmaker_report_param_config(_esp_rmaker_param_t *pa
     if (param->id) {
         json_gen_obj_set_string(jptr, "id", param->id);
     }
+    if (param->code) {
+        json_gen_obj_set_string(jptr, "code", param->code);
+    }
     if (param->type) {
         json_gen_obj_set_string(jptr, "type", param->type);
     }

@@ -35,6 +35,7 @@ int test_rmaker_neo_all_tests_unity(void)
     RUN_TEST(test_node_model_persistent_params_across_deinit);
     RUN_TEST(test_node_config_basic);
     RUN_TEST(test_node_config_param_metadata);
+    RUN_TEST(test_node_config_param_code);
     RUN_TEST(test_node_model_device_add_remove_and_errors);
     RUN_TEST(test_node_model_attributes_and_tags);
     RUN_TEST(test_node_model_getters_and_info);

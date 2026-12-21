@@ -159,6 +159,38 @@ before_script:
         --min-free-bytes "$min_bytes" --min-free-pct "$min_pct" --label "$label" --csv "$csv"
     }
   - |
+    # Guard against a CI sdkconfig.ci.<variant> whose load-bearing option is silently dropped --
+    # e.g. the variant sets an option but not the Kconfig symbol it depends on, so Kconfig discards
+    # it and the build quietly falls back to the default config. idf-build-apps records each build's
+    # resolved config in <build_dir>/config/sdkconfig.json; assert the sentinels below hold there.
+    # Each entry is "<config-name> CONFIG_SYMBOL=value" (value y/n or a literal); add one when a
+    # variant carries an option that must not fail open. Usage: check_esp_sdkconfig_sentinels <build_dir>
+    ESP_SDKCONFIG_SENTINELS=(
+      "no_network CONFIG_NETWORK_PROV_NETWORK_TYPE_NONE=y"
+    )
+    function check_esp_sdkconfig_sentinels() {
+      local build_dir="$1"
+      local cfg="$build_dir/config/sdkconfig.json"
+      [ -f "$build_dir/project_description.json" ] || return 0
+      [ -f "$cfg" ] || return 0
+      # Recover the config name @w from the build-dir basename "<project_name>_<config>"
+      # (project_name can contain underscores, so strip it rather than cut on "_").
+      local project_name bn config
+      project_name=$(PD="$build_dir/project_description.json" python -c 'import json,os;print(json.load(open(os.environ["PD"])).get("project_name",""))' 2>/dev/null) || true
+      bn=$(basename "$build_dir")
+      [ -n "$project_name" ] && config="${bn#${project_name}_}" || config="$bn"
+      local entry name kv rc=0
+      for entry in "${ESP_SDKCONFIG_SENTINELS[@]}"; do
+        name="${entry%% *}"; kv="${entry#* }"
+        [ "$name" = "$config" ] || continue
+        if ! CFG="$cfg" KV="$kv" python -c 'import json,os,sys; c=json.load(open(os.environ["CFG"])); s,_,w=os.environ["KV"].partition("="); s=s[7:] if s.startswith("CONFIG_") else s; h=c.get(s, False); wv={"y":True,"n":False}.get(w,w); sys.exit(0 if (h==wv or (w not in ("y","n") and str(h)==w)) else 1)'; then
+          echo "ERROR: $config build is missing $kv in its resolved sdkconfig (option silently dropped?)" >&2
+          rc=1
+        fi
+      done
+      return $rc
+    }
+  - |
     # Resolve a project secure file numeric ID by exact filename (requires jq on PATH).
     # Uses CI_JOB_TOKEN; API base is CI_API_V4_URL or ${CI_SERVER_URL}/api/v4.
     # Usage: FILE_ID=$(secure_file_id_by_name "your-filename.pem")

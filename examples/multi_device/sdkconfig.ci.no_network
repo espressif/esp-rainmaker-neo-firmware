@@ -1,0 +1,11 @@
+# CI-only: no-network node, i.e. no Wi-Fi or Thread network to provision. app_network_start_neo()
+# brings up the BLE transport and the protocomm session only (via rmaker_app_network >= 1.6.0);
+# the node is local-only. The real case is a Sidewalk node whose app also drives that transport.
+#
+# Build coverage for the APP_NETWORK_NO_NETWORK paths: the component drops wifi_internal.c,
+# thread_internal.c and prov_console_cmd.c in this mode, so every symbol the examples call --
+# app_network_reset_credentials() in particular, which app_reset invokes unconditionally -- has
+# to come from app_network_neo.c instead.
+CONFIG_NETWORK_PROV_NETWORK_TYPE_NONE=y
+CONFIG_OPENTHREAD_ENABLED=n
+CONFIG_APP_NETWORK_NO_NETWORK=y

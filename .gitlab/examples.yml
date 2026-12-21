@@ -157,11 +157,16 @@
           # all the apps that need shrinking. Verdict is applied after the target loop.
           check_esp_app_free_space "$build_dir" "$IDF_TARGET" \
             "$ESP_REPORTS_DIR/app_free_space.csv" || FREE_SPACE_FAIL=1
+          check_esp_sdkconfig_sentinels "$build_dir" || SDKCONFIG_FAIL=1
         done
       done
       ccache --show-stats || true
       if [ "${FREE_SPACE_FAIL:-0}" != "0" ]; then
         echo "ERROR: app partition headroom below ESP_MIN_APP_FREE_BYTES/PCT (see 'free-space:' lines above)" >&2
+        exit 1
+      fi
+      if [ "${SDKCONFIG_FAIL:-0}" != "0" ]; then
+        echo "ERROR: a CI sdkconfig variant lost a required option (see 'silently dropped' lines above)" >&2
         exit 1
       fi
   artifacts:

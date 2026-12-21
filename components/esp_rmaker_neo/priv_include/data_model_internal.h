@@ -46,6 +46,7 @@ struct esp_rmaker_param {
     esp_rmaker_param_val_t val;
     esp_rmaker_param_bounds_t *bounds;
     char *unit;                                     /* canonical unit token; NULL when unitless */
+    char *code;                                     /* optional wire code; NULL unless set */
     esp_rmaker_param_value_label_t *valid_values;   /* NULL when the value set is not enumerable */
     uint8_t n_valid_values;
     struct esp_rmaker_device *parent;
