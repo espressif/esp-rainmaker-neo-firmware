@@ -622,7 +622,7 @@ class FirmwareInstanceDispatcherEsp(FirmwareInstanceDispatcher):
         factory_config_factory: The factory configuration factory.
         port_pool: The port pool.
         factory_config_factory_no_codesign: Optional factory without codesign cert (for OTA with signature verify disabled).
-        factory_config_factory_bridge: Optional factory for bridge host_ctrl instances (registers thing with capabilities=["bridge"]).
+        factory_config_factory_bridge: Optional factory for bridge host_ctrl instances (registers thing with roles=["bridge"]).
         """
         super().__init__("ESP", factory_config_factory)
         self.port_pool = port_pool
@@ -815,13 +815,13 @@ class FirmwareInstanceManager:
             key_type=key_type,
             codesign_cert_path=None,
         )
-        # Bridge nodes register with capabilities=["bridge"] so the admin
+        # Bridge nodes register with roles=["bridge"] so the admin
         # registration path attaches the bridge IAM policy to the thing.
         self.factory_config_factory_bridge = FactoryConfigFactory(
             thing_name_prefix=thing_name_prefix,
             key_type=key_type,
             codesign_cert_path=codesign_cert_path,
-            capabilities=["bridge"],
+            roles=["bridge"],
         )
 
         if test_esp:
