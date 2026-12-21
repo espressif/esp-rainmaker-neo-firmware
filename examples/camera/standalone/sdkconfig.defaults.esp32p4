@@ -6,9 +6,6 @@
 #
 CONFIG_ESP_HOSTED=y
 CONFIG_ESP_HOSTED_HOST=y
-# esp_webrtc_utils pulls in webrtc_bridge on P4, and its hosted path calls the
-# peer-data API, which 3.x gates behind this feature.
-CONFIG_ESP_HOSTED_HOST_FEAT_PEER_DATA=y
 
 #
 # BLE provisioning: the BLE controller is on the hosted co-processor, so NimBLE

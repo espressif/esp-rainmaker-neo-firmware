@@ -31,7 +31,7 @@ build_examples_camera:
     # Pinned to a KVS SDK release, so a change in the SDK cannot break this repo's
     # pipelines. Move it on purpose, and say so in the MR.
     KVS_SDK_REPO: "https://gitlab.espressif.cn:6688/app-frameworks/esp-port-for-amazon-kvs-sdk.git"
-    KVS_SDK_REF: "v1.0.0-rc1"
+    KVS_SDK_REF: "v1.0.0-rc2"
     KVS_SDK_PATH: "$CI_PROJECT_DIR/esp-port-for-amazon-kvs-sdk"
     ESP_REPORTS_DIR: "$CI_PROJECT_DIR/camera_size_reports_idf_${IDF_VERSION}"
     ESP_BUILD_TMP_BASE: "$CI_PROJECT_DIR/camera_build_tmp_idf_${IDF_VERSION}"
