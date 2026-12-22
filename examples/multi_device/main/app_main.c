@@ -225,33 +225,23 @@ osal_err_t app_run(void)
                                       PROP_FLAG_READ | PROP_FLAG_WRITE);
     esp_rmaker_param_add_ui_type(swing_param, ESP_RMAKER_UI_TOGGLE);
     esp_rmaker_device_add_param(fan_device, swing_param);
-    esp_rmaker_param_t *speed_param = esp_rmaker_speed_param_create("Speed", app_fan_get_speed());
+    esp_rmaker_param_t *speed_param = esp_rmaker_speed_param_create(ESP_RMAKER_DEF_SPEED_ID, app_fan_get_speed());
     esp_rmaker_param_add_bounds(speed_param, esp_rmaker_int(FAN_SPEED_MIN), esp_rmaker_int(FAN_SPEED_MAX), esp_rmaker_int(1));
-    esp_rmaker_param_add_ui_type(speed_param, ESP_RMAKER_UI_SLIDER);
     esp_rmaker_device_add_param(fan_device, speed_param);
     esp_rmaker_node_add_device(node, fan_device);
 
     /* Switch: name + power. */
-    switch_device = esp_rmaker_device_create("Switch", ESP_RMAKER_DEVICE_SWITCH, NULL);
+    switch_device = esp_rmaker_switch_device_create("Switch", NULL, app_switch_get_power());
     esp_rmaker_device_add_bulk_cb(switch_device, switch_write_cb, NULL);
-    esp_rmaker_device_add_param(switch_device, esp_rmaker_name_param_create(ESP_RMAKER_DEF_NAME_PARAM_ID, "Switch"));
-    esp_rmaker_param_t *switch_power = esp_rmaker_power_param_create(ESP_RMAKER_DEF_POWER_ID, app_switch_get_power());
-    esp_rmaker_device_add_param(switch_device, switch_power);
-    esp_rmaker_device_assign_primary_param(switch_device, switch_power);
     esp_rmaker_node_add_device(node, switch_device);
 
-    /* Temperature sensor: a single read-only, time-series temperature (float degC)
+    /* Temperature sensor: name + read-only, time-series temperature (float degC)
      * driven by the temp_sim task started in the driver. */
-    temp_sensor_device = esp_rmaker_device_create("Temp Sensor", ESP_RMAKER_DEVICE_TEMP_SENSOR, NULL);
+    temp_sensor_device = esp_rmaker_temp_sensor_device_create("Temp Sensor", NULL, app_temp_sensor_get_temperature());
     esp_rmaker_device_add_bulk_cb(temp_sensor_device, temp_sensor_write_cb, NULL);
-    esp_rmaker_device_add_param(temp_sensor_device, esp_rmaker_name_param_create(ESP_RMAKER_DEF_NAME_PARAM_ID, "Temp Sensor"));
-    temp_sensor_temperature_param = esp_rmaker_param_create("Temperature", ESP_RMAKER_PARAM_TEMPERATURE,
-                                    esp_rmaker_float(app_temp_sensor_get_temperature()),
-                                    PROP_FLAG_READ | PROP_FLAG_TIME_SERIES);
+    temp_sensor_temperature_param = esp_rmaker_device_get_param_by_id(temp_sensor_device, ESP_RMAKER_DEF_TEMPERATURE_ID);
     esp_rmaker_param_add_bounds(temp_sensor_temperature_param, esp_rmaker_float(TEMP_SIM_MIN_TEMP_C),
                                 esp_rmaker_float(TEMP_SIM_MAX_TEMP_C), esp_rmaker_float(TEMP_SIM_UI_STEP_C));
-    esp_rmaker_device_add_param(temp_sensor_device, temp_sensor_temperature_param);
-    esp_rmaker_device_assign_primary_param(temp_sensor_device, temp_sensor_temperature_param);
     esp_rmaker_node_add_device(node, temp_sensor_device);
 
     /* Enable optional services. */
