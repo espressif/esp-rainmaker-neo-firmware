@@ -120,9 +120,8 @@ osal_err_t app_run(void)
     esp_rmaker_param_add_ui_type(swing_param, ESP_RMAKER_UI_TOGGLE);
     esp_rmaker_device_add_param(fan_device, swing_param);
 
-    esp_rmaker_param_t *speed_param = esp_rmaker_speed_param_create("Speed", app_driver_get_speed());
+    esp_rmaker_param_t *speed_param = esp_rmaker_speed_param_create(ESP_RMAKER_DEF_SPEED_ID, app_driver_get_speed());
     esp_rmaker_param_add_bounds(speed_param, esp_rmaker_int(FAN_SPEED_MIN), esp_rmaker_int(FAN_SPEED_MAX), esp_rmaker_int(1));
-    esp_rmaker_param_add_ui_type(speed_param, ESP_RMAKER_UI_SLIDER);
     esp_rmaker_device_add_param(fan_device, speed_param);
 
     esp_rmaker_node_add_device(node, fan_device);

@@ -23,10 +23,12 @@ driver → storage → network → node → services → OTA → start → simul
 
 ## Behaviour
 
-The node exposes one `esp.device.temperature-sensor` device with a single
-**Temperature** parameter (`esp.param.temperature`, float °C,
-`PROP_FLAG_READ | PROP_FLAG_TIME_SERIES`) — read-only and recorded as a time
-series, so the phone app plots its history.
+The node exposes one `esp.device.temperature-sensor` device with two parameters:
+
+- **Name** (`esp.param.name`) — writable, so the phone app can rename the device.
+- **Temperature** (`esp.param.temperature`, float °C,
+  `PROP_FLAG_READ | PROP_FLAG_TIME_SERIES`) — read-only and recorded as a time
+  series, so the phone app plots its history.
 
 [`main/temp_sim.c`](main/temp_sim.c) simulates the sensor: once a second it
 nudges the standing temperature by a random delta in ±2.0 °C, clamps it to

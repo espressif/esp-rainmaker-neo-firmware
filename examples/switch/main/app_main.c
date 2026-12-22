@@ -99,16 +99,12 @@ osal_err_t app_run(void)
         return OSAL_ERR_FAIL;
     }
 
-    /* Create a Switch device and add the standard name + power parameters.
+    /* Create a standard Switch device: name + power parameters.
      * The power parameter is seeded from the current driver state, so a change
      * made before the node came up (e.g. a boot-button press) is carried into
      * the data model instead of being reset to the compile-time default. */
-    switch_device = esp_rmaker_device_create("Switch", ESP_RMAKER_DEVICE_SWITCH, NULL);
+    switch_device = esp_rmaker_switch_device_create("Switch", NULL, app_driver_get_state());
     esp_rmaker_device_add_bulk_cb(switch_device, bulk_write_cb, NULL);
-    esp_rmaker_device_add_param(switch_device, esp_rmaker_name_param_create(ESP_RMAKER_DEF_NAME_PARAM_ID, "Switch"));
-    esp_rmaker_param_t *power_param = esp_rmaker_power_param_create(ESP_RMAKER_DEF_POWER_ID, app_driver_get_state());
-    esp_rmaker_device_add_param(switch_device, power_param);
-    esp_rmaker_device_assign_primary_param(switch_device, power_param);
     esp_rmaker_node_add_device(node, switch_device);
 
     /* Enable optional services. */

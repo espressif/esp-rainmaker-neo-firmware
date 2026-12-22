@@ -97,20 +97,13 @@ osal_err_t app_run(void)
         return OSAL_ERR_FAIL;
     }
 
-    /* Create a Temperature Sensor device with a single read-only, time-series
-     * temperature parameter (float degC). It is seeded from the current driver
-     * state, so the value reported at node bring-up matches the simulation. */
-    temp_sensor_device = esp_rmaker_device_create("Temp Sensor", ESP_RMAKER_DEVICE_TEMP_SENSOR, NULL);
+    /* Create a standard Temperature Sensor device: name + read-only, time-series
+     * temperature (float degC), seeded from the current driver state. */
+    temp_sensor_device = esp_rmaker_temp_sensor_device_create("Temp Sensor", NULL, app_driver_get_temperature());
     esp_rmaker_device_add_bulk_cb(temp_sensor_device, bulk_write_cb, NULL);
-
-    temp_sensor_temperature_param = esp_rmaker_param_create("Temperature", ESP_RMAKER_PARAM_TEMPERATURE,
-                                    esp_rmaker_float(app_driver_get_temperature()),
-                                    PROP_FLAG_READ | PROP_FLAG_TIME_SERIES);
+    temp_sensor_temperature_param = esp_rmaker_device_get_param_by_id(temp_sensor_device, ESP_RMAKER_DEF_TEMPERATURE_ID);
     esp_rmaker_param_add_bounds(temp_sensor_temperature_param, esp_rmaker_float(TEMP_SIM_MIN_TEMP_C),
                                 esp_rmaker_float(TEMP_SIM_MAX_TEMP_C), esp_rmaker_float(TEMP_SIM_UI_STEP_C));
-    esp_rmaker_device_add_param(temp_sensor_device, temp_sensor_temperature_param);
-
-    esp_rmaker_device_assign_primary_param(temp_sensor_device, temp_sensor_temperature_param);
     esp_rmaker_node_add_device(node, temp_sensor_device);
 
     /* Enable optional services. */
