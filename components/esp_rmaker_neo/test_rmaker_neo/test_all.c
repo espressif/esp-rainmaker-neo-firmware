@@ -372,6 +372,7 @@ int test_rmaker_neo_all_tests_unity(void)
     RUN_TEST(test_time_timestamp_param_applies_before_sntp_sync);
 #endif
 #endif
+    RUN_TEST(test_timezone_service_enable_without_stored_timezone);
 
     /* System control ****************************************************************/
     /* System control tests removed due to potential interference with test execution */

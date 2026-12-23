@@ -80,15 +80,10 @@ esp_rmaker_error_t esp_rmaker_timezone_service_enable(void)
     /* Get timezone strings from timesync */
     char *timezone = osal_timesync_get_timezone();
     char *timezone_posix = osal_timesync_get_timezone_posix();
-    esp_rmaker_error_t err = ESP_RMAKER_OK;
 
-    if (!timezone || !timezone_posix) {
-        OSAL_LOGE(TAG, "Failed to get timezone strings");
-        goto esp_rmaker_timezone_service_enable_end;
-    }
-
-    /* Create timezone service */
-    err = esp_rmaker_timezone_service_add_to_node(timezone, timezone_posix, &__timezone_service_callbacks);
+    /* Empty values when no timezone is stored, so that the phone app can set one */
+    esp_rmaker_error_t err = esp_rmaker_timezone_service_add_to_node(timezone ? timezone : "",
+                             timezone_posix ? timezone_posix : "", &__timezone_service_callbacks);
     if (err != ESP_RMAKER_OK) {
         OSAL_LOGE(TAG, "Failed to create timezone service");
         goto esp_rmaker_timezone_service_enable_end;
