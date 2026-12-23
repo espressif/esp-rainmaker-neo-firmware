@@ -2250,6 +2250,20 @@ void test_param_create_rejects_path_separator(void)
     TEST_ASSERT_NULL_MESSAGE(param, "Param create should reject id containing path separator");
 }
 
+void test_device_create_rejects_empty_id(void)
+{
+    TEST_ASSERT_NULL_MESSAGE(esp_rmaker_device_create("", "test_type", NULL),
+                             "Device create should reject an empty id");
+    TEST_ASSERT_NULL_MESSAGE(esp_rmaker_service_create("", "test_type", NULL),
+                             "Service create should reject an empty id");
+}
+
+void test_param_create_rejects_empty_id(void)
+{
+    esp_rmaker_param_t *param = esp_rmaker_param_create("", "test_type", esp_rmaker_int(0), PROP_FLAG_READ);
+    TEST_ASSERT_NULL_MESSAGE(param, "Param create should reject an empty id");
+}
+
 void test_device_create_rejects_long_id(void)
 {
     /* 15 chars is the NVS namespace limit; 16 must fail. */
