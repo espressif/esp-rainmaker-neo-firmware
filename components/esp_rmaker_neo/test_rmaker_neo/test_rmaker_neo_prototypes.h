@@ -342,6 +342,7 @@ void test_local_ctrl_set_params_valid_json_succeeds(void);
 void test_local_ctrl_custom_endpoint_requires_running_service(void);
 void test_local_ctrl_custom_endpoint_add_remove(void);
 void test_local_ctrl_custom_endpoint_table_full(void);
+void test_local_ctrl_custom_endpoint_table_full_leaves_room_for_chal_resp(void);
 void test_local_ctrl_custom_endpoint_removed_on_disable(void);
 void test_local_ctrl_custom_endpoint_removed_while_chal_resp_runs(void);
 

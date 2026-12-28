@@ -123,6 +123,7 @@ int test_rmaker_neo_all_tests_unity(void)
     RUN_TEST(test_local_ctrl_custom_endpoint_requires_running_service);
     RUN_TEST(test_local_ctrl_custom_endpoint_add_remove);
     RUN_TEST(test_local_ctrl_custom_endpoint_table_full);
+    RUN_TEST(test_local_ctrl_custom_endpoint_table_full_leaves_room_for_chal_resp);
     RUN_TEST(test_local_ctrl_custom_endpoint_removed_on_disable);
     RUN_TEST(test_local_ctrl_custom_endpoint_removed_while_chal_resp_runs);
 #endif
