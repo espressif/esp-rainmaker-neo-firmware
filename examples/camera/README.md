@@ -30,11 +30,11 @@ its own peer-connection interface — the local KVS peer connection
 ## Prerequisites
 
 - A local clone of **esp-port-for-amazon-kvs-sdk** (with submodules), at
-  `v1.0.0-rc1` or later. CI builds against `v1.0.0-rc1`
+  `v1.0.0-rc2` or later. CI builds against `v1.0.0-rc2`
   (`.gitlab/examples_camera.yml`).
 
   ```sh
-  git clone --recursive --branch v1.0.0-rc1 https://github.com/espressif/esp-port-for-amazon-kvs-sdk.git
+  git clone --recursive --branch v1.0.0-rc2 https://github.com/espressif/esp-port-for-amazon-kvs-sdk.git
   export KVS_SDK_PATH=/path/to/esp-port-for-amazon-kvs-sdk
   ```
 

@@ -57,7 +57,9 @@ CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64
 #
 # KVS signaling WebSocket
 #
-CONFIG_WS_BUFFER_SIZE=2048
+# The signed WebSocket URL carries the AWS session token and can exceed 2 KB.
+# The buffer is freed once connected (WS_DYNAMIC_BUFFER).
+CONFIG_WS_BUFFER_SIZE=4096
 CONFIG_WS_DYNAMIC_BUFFER=y
 
 #

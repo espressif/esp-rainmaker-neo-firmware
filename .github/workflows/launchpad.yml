@@ -222,7 +222,7 @@ jobs:
     continue-on-error: ${{ matrix.optional || false }}
     env:
       # Keep in step with KVS_SDK_REF in .gitlab/examples_camera.yml.
-      KVS_SDK_REF: v1.0.0-rc1
+      KVS_SDK_REF: v1.0.0-rc2
     strategy:
       fail-fast: false
       matrix:
