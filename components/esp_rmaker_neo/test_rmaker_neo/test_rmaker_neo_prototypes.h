@@ -783,6 +783,11 @@ void test_time_timestamp_param_ignored_when_synced(void);
  */
 void test_time_timestamp_param_applies_before_sntp_sync(void);
 
+/**
+ * @brief Test that the Time service is created with empty values when no timezone is stored.
+ */
+void test_timezone_service_enable_without_stored_timezone(void);
+
 /* Local config *******************************************************************/
 
 /**
