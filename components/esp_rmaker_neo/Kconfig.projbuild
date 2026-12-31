@@ -566,6 +566,26 @@ menu "ESP RainMaker Neo Configuration"
                 the host-side factory tooling, which is what a private or self-hosted
                 deployment should do.
 
+        config ESP_RMAKER_NEO_CLAIM_WORKER_STACK_SIZE
+            int "Claim worker task stack size"
+            depends on ESP_RMAKER_NEO_ASSISTED_CLAIM
+            default 4096 if IDF_TARGET_ESP32C2 || IDF_TARGET_ESP32C5
+            default 5120 if IDF_TARGET_ESP32C3
+            default 6144 if IDF_TARGET_ESP32
+            default 10240
+            range 4096 16384
+            help
+                Stack size of the task that generates the claim key pair and the CSR. The task
+                is allocated from internal RAM while BLE and Wi-Fi are both active, and is
+                deleted when the claim step ends.
+
+                The measured peak is about 2.6 KB on ESP32-C2 and ESP32-C5, 2.9 KB on ESP32-C3
+                and 3.7 KB on ESP32, during CSR generation. The other targets are not measured
+                and keep a larger default.
+
+                Decrease this to give internal RAM back to the application.
+                Measure the stack high-water mark on the target chip before you do.
+
         menu "Cloud Services to Request at Claim"
             # ESP_RMAKER_NEO_TESTING: the POSIX unit tests, which have no BLE, cover the claim-verify body too.
             depends on ESP_RMAKER_NEO_ASSISTED_CLAIM || ESP_RMAKER_NEO_TESTING

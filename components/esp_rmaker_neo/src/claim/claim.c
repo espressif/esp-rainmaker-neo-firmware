@@ -65,7 +65,7 @@
 #define CLAIM_RANDOM_NUMBER_LEN  64
 
 /** Stack for the crypto worker. Both key and CSR generation are mbedTLS-heavy. */
-#define CLAIM_WORKER_STACK_SIZE  (10 * 1024)
+#define CLAIM_WORKER_STACK_SIZE  CONFIG_ESP_RMAKER_NEO_CLAIM_WORKER_STACK_SIZE
 
 /* Types *******************************************************/
 
