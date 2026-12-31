@@ -425,6 +425,8 @@ int test_rmaker_neo_all_tests_unity(void)
 #if !CONFIG_IDF_TARGET_LINUX
     RUN_TEST(test_local_endpoints_enable_before_start_defers);
 #endif
+    RUN_TEST(test_system_service_registers_network_reset_fn_if_none);
+    RUN_TEST(test_system_service_keeps_registered_network_reset_fn);
     RUN_TEST(test_core_node_init_null_config);
     RUN_TEST(test_core_node_init_success);
     RUN_TEST(test_core_node_deinit_states);

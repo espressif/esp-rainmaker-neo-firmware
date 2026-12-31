@@ -55,7 +55,7 @@ typedef struct {
     uint8_t  reboot_seconds;        /*!< Reboot delay (s); passed to esp_rmaker_system_ctrl_reboot */
     uint8_t  reset_seconds;         /*!< Network/factory reset delay (s) */
     int8_t   reset_reboot_seconds;  /*!< Reboot delay (s) after reset; negative means no reboot */
-    esp_rmaker_system_ctrl_network_reset_fn_t network_reset_fn; /*!< Network credentials reset fn; required (non-NULL) if NETWORK_RESET or FACTORY_RESET flag is set */
+    esp_rmaker_system_ctrl_network_reset_fn_t network_reset_fn; /*!< Network credentials reset fn; required (non-NULL) if NETWORK_RESET or FACTORY_RESET flag is set; also registered as the default if none is */
 } esp_rmaker_system_serv_config_t;
 
 

@@ -863,6 +863,12 @@ void test_core_node_init_defers_mqtt_init(void);
 void test_local_endpoints_enable_before_start_defers(void);
 
 /**
+ * @brief Test that the system service registers its network reset fn only when none is registered.
+ */
+void test_system_service_registers_network_reset_fn_if_none(void);
+void test_system_service_keeps_registered_network_reset_fn(void);
+
+/**
  * @brief Test node init/register/deinit state machine.
  */
 void test_core_node_init_null_config(void);
