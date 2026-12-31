@@ -18,6 +18,8 @@ int test_rmaker_neo_all_tests_unity(void)
     RUN_TEST(test_param_create_rejects_path_separator);
     RUN_TEST(test_device_create_rejects_long_id);
     RUN_TEST(test_param_create_rejects_long_id);
+    RUN_TEST(test_device_create_rejects_empty_id);
+    RUN_TEST(test_param_create_rejects_empty_id);
     RUN_TEST(test_utf8_check_cases);
     RUN_TEST(test_utf8_param_create);
     RUN_TEST(test_utf8_param_update);

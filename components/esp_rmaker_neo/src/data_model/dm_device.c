@@ -100,7 +100,7 @@ static esp_rmaker_error_t esp_rmaker_default_bulk_write_cb(const esp_rmaker_devi
 
 static esp_rmaker_device_t *__esp_rmaker_device_create(const char *id, const char *type, void *priv, bool is_service)
 {
-    if (!id) {
+    if (!id || id[0] == '\0') {
         OSAL_LOGE(TAG, "%s id is mandatory", is_service ? "Service" : "Device");
         return NULL;
     }

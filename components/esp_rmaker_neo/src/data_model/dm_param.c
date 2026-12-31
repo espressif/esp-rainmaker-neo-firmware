@@ -97,7 +97,7 @@ static esp_rmaker_error_t __widen_stored_val(const _esp_rmaker_param_t *param, e
 esp_rmaker_param_t *esp_rmaker_param_create(const char *param_id, const char *type,
         esp_rmaker_param_val_t val, uint8_t properties)
 {
-    if (!param_id) {
+    if (!param_id || param_id[0] == '\0') {
         OSAL_LOGE(TAG, "Param id is mandatory");
         return NULL;
     }
