@@ -22,6 +22,8 @@ idf_component_register(
         # This chip is the esp_hosted co-processor of the streaming P4
         "esp_hosted"
         "esp_pm"
+        # esp_ota_mark_app_valid_cancel_rollback(), after an esp_hosted OTA
+        "app_update"
         # esp_hosted links its SDIO slave transport against this without declaring it
         "esp_driver_sdio"
         # NETWORK_PROV_END, for the C5 BLE clock release
