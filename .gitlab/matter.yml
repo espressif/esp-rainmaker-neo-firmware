@@ -15,6 +15,23 @@ build_examples_matter:
           - "esp32s3"
           - "esp32c3"
           # esp32c6 is left out: its image does not fit the 4 MB layout.
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes:
+        paths:
+          - examples/matter/**/*
+          - examples/common/**/*
+          - components/**/*
+          - cmake/**/*
+          - third_party/**/*
+          - tools/ci/check_app_free_space.py
+          - .gitlab/config.yml
+          - .gitlab/matter.yml
+      when: on_success
+    - if: $CI_MERGE_REQUEST_IID
+      when: never
+    - if: $CI_COMMIT_BRANCH
+      when: manual
   variables:
     MATTER_EXAMPLES_DIR: "examples/matter"
     ESP_REPORTS_BASE: "$CI_PROJECT_DIR/matter_size_reports"
